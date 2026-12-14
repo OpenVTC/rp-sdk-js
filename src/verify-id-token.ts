@@ -27,8 +27,8 @@
  * 5. `iat` not in the future (within clock-skew tolerance).
  * 6. `exp` in the future.
  * 7. JWS signature verifies against the issuer's resolved
- *    Ed25519 verification method (`#key-1` for did:key, `#key-1`
- *    for did:peer:2).
+ *    Ed25519 authentication key (for did:key, the DID's own key,
+ *    `did:key:z…#z…`; for did:peer:2, its `#key-1`).
  */
 
 import { ed25519 } from "@noble/curves/ed25519.js";

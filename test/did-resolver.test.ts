@@ -21,12 +21,29 @@ describe("KeyResolver", () => {
     expect([...key]).toEqual([...pub]);
   });
 
-  it("ignores a fragment on the DID URL", async () => {
+  it("accepts the did:key's own verification method", async () => {
     const pub = ed25519.getPublicKey(new Uint8Array(32).fill(5));
+    const did = didKeyFor(pub);
     const key = await resolver.resolveAuthenticationKey(
-      `${didKeyFor(pub)}#key-1`,
+      `${did}#${did.slice("did:key:".length)}`,
     );
     expect([...key]).toEqual([...pub]);
+  });
+
+  it("refuses a fragment that is not the key's multibase value", async () => {
+    const pub = ed25519.getPublicKey(new Uint8Array(32).fill(5));
+    const did = didKeyFor(pub);
+    const other = didKeyFor(ed25519.getPublicKey(new Uint8Array(32).fill(6)));
+    for (const fragment of [
+      "key-1",
+      "vm",
+      "",
+      other.slice("did:key:".length),
+    ]) {
+      await expect(
+        resolver.resolveAuthenticationKey(`${did}#${fragment}`),
+      ).rejects.toThrow(/fragment must be the key's multibase value/);
+    }
   });
 
   it("rejects a non-did:key method", async () => {

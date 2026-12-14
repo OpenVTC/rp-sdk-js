@@ -127,6 +127,25 @@ describe("verifyConfirmResponse (cross-impl fixture from the wallet signer)", ()
     ).rejects.toMatchObject({ reason: "proof_invalid" });
   });
 
+  it("rejects a did:key verificationMethod whose fragment is not the key", async () => {
+    // The holder's did:key under another fragment: refused as naming no
+    // method of the did:key, before the signature is checked.
+    const doc = structuredClone(fixture.approved);
+    const vm = doc.proof.verificationMethod;
+    doc.proof.verificationMethod = `${vm.slice(0, vm.indexOf("#"))}#key-1`;
+    await expect(
+      verifyConfirmResponse({
+        document: doc,
+        subject: fixture.holderDid,
+        challenge: CHALLENGE,
+        resolver,
+      }),
+    ).rejects.toMatchObject({
+      reason: "proof_invalid",
+      message: expect.stringContaining("is not the did:key's key"),
+    });
+  });
+
   it("rejects a challenge that does not match the bound challenge", async () => {
     await expect(
       verifyConfirmResponse({
