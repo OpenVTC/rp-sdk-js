@@ -20,6 +20,22 @@
   is still caught; `notMe()` leaves the remembered subject alone. Without the
   option nothing changes.
 
+### Security
+
+- **A did:key verification method must be the did:key's own key.** A did:key
+  has one verification method, `did:key:z…#z…`.
+  - `verifyConfirmResponse` used to keep only the part of the proof's
+    `verificationMethod` before `#`, so a proof naming `did:key:z…#key-1`
+    verified. It now refuses that with `proof_invalid`.
+  - `KeyResolver.resolveAuthenticationKey` used to drop any fragment. It now
+    refuses one that isn't the key's multibase value. A bare DID is still
+    accepted.
+
+  Other verifiers reject these proofs, as `verifyOobClaim` and the other OOB
+  verifiers here already did. The did:key spec (w3c-ccg/did-key-spec#78)
+  gives `#vm` only to ML-DSA and SLH-DSA keys, which this SDK does not
+  accept, so an Ed25519 did:key's fragment is always its multibase value.
+
 ## 0.3.1 — 2026-10-11
 
 0.3.0 was never published to npm. 0.3.1 is the first published release with

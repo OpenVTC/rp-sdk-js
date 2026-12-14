@@ -22,6 +22,7 @@ import { base58 } from "@scure/base";
 
 import type { DidResolver } from "./did-resolver.js";
 import { JcsLimitExceededError } from "./jcs.js";
+import { didKeyVerificationMethod } from "./oob/did-key.js";
 import { eddsaJcsHashInput } from "./proof.js";
 import { constantTimeEqual } from "./verify-id-token.js";
 
@@ -334,6 +335,17 @@ export async function verifyDataIntegrityProof(
     );
   }
   const controller = vm.slice(0, vm.indexOf("#"));
+  // A did:key has one verification method, `did:key:z…#z…`; a proof naming
+  // any other fragment names no key of it.
+  if (
+    controller.startsWith("did:key:") &&
+    vm !== didKeyVerificationMethod(controller)
+  ) {
+    throw new ConfirmVerificationError(
+      "proof_invalid",
+      `verificationMethod ${vm} is not the did:key's key`,
+    );
+  }
 
   let publicKey: Uint8Array;
   try {

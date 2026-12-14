@@ -55,7 +55,17 @@ export class KeyResolver implements DidResolver {
         `KeyResolver only handles did:key, got ${did.split(":", 2).join(":")}`,
       );
     }
-    const id = did.slice("did:key:".length).split("#", 1)[0];
+    // A bare DID, or the did:key's own verification method
+    // (`did:key:z…#z…`). Any other fragment names no method of this DID, so
+    // it is refused rather than dropped: a verifier that ignored it would
+    // accept a proof other resolvers reject.
+    const hash = did.indexOf("#");
+    const id = did.slice("did:key:".length, hash === -1 ? undefined : hash);
+    if (hash !== -1 && did.slice(hash + 1) !== id) {
+      throw new Error(
+        `did:key verification method fragment must be the key's multibase value`,
+      );
+    }
 
     // did:key multibase: base58btc-encoded multikey. Ed25519 has
     // multicodec prefix `0xed01` (varint).
