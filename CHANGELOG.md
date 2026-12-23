@@ -1,5 +1,74 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- **`auth/oob` moves to the task versions VTI Appendix J requires
+  (VTI-KEY-087, VTI-KEY-088, VTI-KEY-089, VTI-KEY-234, VTI-OPS-030).** The SDK
+  now speaks `request/0.3`, `claim/0.4`, `identify/0.2`, `prove/0.6`,
+  `respond/0.5`, `grant/0.5`, `redeem/0.7` and `cancel/0.1`, and nothing
+  earlier. Browser starter, wallet and service must all speak these versions;
+  a wallet still on the 0.1 family cannot sign in to a service built on this
+  release, and a starter from this release cannot sign in at a 0.1 service.
+  - **Step 1 and step 2 are signed for `authentication`.** `OobSignInService`
+    signs the `claim` and `prove` responses with `proofPurpose:
+    authentication`. Pass your service's `operational` key, the one its DID
+    document lists under `authentication`, as `responseSigner` — not the key
+    under `assertionMethod` (on a level-2 or level-3 identity that is the
+    `attestation` key, which the service process must not hold).
+  - **The grant is `grant/0.5`, verified under `authentication`.**
+    `verifyOobGrant` checks the proof against the issuer's `authentication`
+    relationship with `proofPurpose: authentication`, requires `purpose:
+    login` and an RFC 3339 `sessionEndsAt`, and refuses every other grant
+    version, `0.1` included. It refuses a grant whose `signingScope` differs
+    from the one step 2 offered (none, for the reference service), and one
+    whose issuer is the starter or lock key (VTI-KEY-235). `VerifiedGrant`
+    has `sessionEndsAt: Date` in place of `notAfter`.
+  - **Earlier versions are refused**, with the framework code
+    `unsupportedVersion` (HTTP 422). No transition window is kept: every
+    earlier `claim`, `prove` and `grant` requires an `assertionMethod` proof,
+    which VTI-KEY-087 forbids a level-2 or level-3 responder to serve, and
+    `respond/0.5` refuses a carried grant of any other version.
+  - **Instants are RFC 3339.** `RequestResponse.claimClosesAt`,
+    `Step1Response.decisionClosesAt`, `GrantPayload.sessionEndsAt` and
+    `RedeemResponse.sessionEndsAt` replace the integer-seconds
+    `claimDeadline`, `decisionDeadline` and `notAfter`. The trigger link's
+    `_exp` is still integer seconds, computed from `claimClosesAt`.
+  - **`redeem/0.7`: "not yet" is a next step, a decline is a response.**
+    Before approval the service answers with a `trust-task-next-step/0.1`
+    whose hint carries `state` and `matchNumber`; a declined or cancelled
+    request is the response `{ state }`; a member no longer active at redeem
+    is `{ state: "declined" }`. `OobSignInService.redeem()` now returns an
+    `OobRedeemOutcome`. `OOB_ERRORS.pending` and `OOB_ERRORS.declined` are
+    gone. The browser starter validates the hint before showing the number,
+    refuses a next step naming any other task, and surfaces
+    `{ status: "declined", reason: "notAdministrator" }` when the service gives
+    that reason. `SignInState.notAfter` keeps its name, read from
+    `sessionEndsAt`.
+  - A `deviceEnrol` request (`request/0.3`) is refused with
+    `purposeUnsupported`.
+
+### Documentation
+
+- **README: resolving untrusted DIDs safely (VTI-LNK-061).** The DIDs handed
+  to a resolver come from unauthenticated messages, so a network resolver
+  must check every address at connect time, after DNS: globally reachable
+  unicast only, IPv4-mapped, IPv4-compatible and `64:ff9b::/96` addresses
+  normalised first, the connection made to the checked address, and no
+  redirect to an unchecked host. The SDK ships no network resolver.
+
+### Added
+
+- `isDelegatedTaskPermitted(typeUri, signingScope)`,
+  `isExcludedFromDelegation(family)` and `DELEGATION_EXCLUDED_FAMILIES`, for a
+  site that accepts documents signed by the starter key under a grant's
+  `signingScope`: approval tasks (`auth/oob/grant`,
+  `auth/step-up/approve-response`, `task-consent/decision`,
+  `confirm/response`) and the `auth`, `acl`, `consent`, `task-consent` and
+  `confirm` families are never delegated, whatever proof purpose they carry
+  (`grant/0.5` consumer item 6).
+
 ## 0.4.0 — 2026-12-14
 
 ### Added

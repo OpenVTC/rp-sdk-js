@@ -31,6 +31,7 @@ import {
   type IdentifyPayload,
   type OobDocument,
   isMatchNumber,
+  parseRfc3339,
 } from "./types.js";
 
 export type OobVerificationReason =
@@ -263,7 +264,7 @@ export interface VerifiedClaim extends VerifiedOobDocument<ClaimPayload> {
 }
 
 /**
- * Verify `auth/oob/claim/0.1` (VTI-LNK-054, contract C5): issued and signed by
+ * Verify `auth/oob/claim/0.4` (VTI-LNK-054, contract C5): issued and signed by
  * an Ed25519 `did:key`, addressed to this service, with a unique `id` and a
  * `parentThreadId` equal to `payload.requestId`.
  *
@@ -295,7 +296,7 @@ export interface VerifyIdentifyParams extends OobVerifyCommon {
 }
 
 /**
- * Verify `auth/oob/identify/0.1`, carried in `prove`. The proof must verify
+ * Verify `auth/oob/identify/0.2`, carried in `prove/0.6`. The proof must verify
  * against a key the issuer lists under **`authentication`** (contract C5,
  * which replaces base design 7.4's `assertionMethod`), with that proof
  * purpose. Check the issuer against your ACL **before** calling this, so a
@@ -350,17 +351,48 @@ export interface VerifyGrantParams extends OobVerifyCommon {
   contextDigest?: string;
   /** The signed step 2 response, to digest here. */
   step2Response?: unknown;
+  /**
+   * The `signingScope` your step 2 offered, if any. The grant must carry the
+   * same families in the same order, or none when this is absent
+   * (`respond/0.5` service item 3). It may not name a family
+   * {@link isExcludedFromDelegation} refuses. The reference service offers
+   * none.
+   */
+  signingScope?: readonly string[];
 }
 
 export interface VerifiedGrant extends VerifiedOobDocument<GrantPayload> {
   decision: GrantDecision;
-  notAfter: Date;
+  /** The grant's `sessionEndsAt`. End the session no later than this. */
+  sessionEndsAt: Date;
 }
 
+const GRANT_MEMBERS = new Set([
+  "requestId",
+  "purpose",
+  "decision",
+  "sessionKey",
+  "approverKey",
+  "origin",
+  "contextDigest",
+  "sessionEndsAt",
+  "signingScope",
+  "aclScope",
+  "ext",
+]);
+
 /**
- * Verify `auth/oob/grant/0.1`, carried in `respond` (base design 7.5): issued
- * by `identifiedDid`, proof against **`assertionMethod`**, naming the lock,
- * the starter key, the origin and the digest of the step 2 response.
+ * Verify `auth/oob/grant/0.5`, carried in `respond/0.5`: issued by
+ * `identifiedDid`, proof against a key the issuer lists under
+ * **`authentication`** with `proofPurpose: authentication` (VTI-KEY-089,
+ * VTI-KEY-234), for `login`, naming the lock, the starter key, the origin,
+ * the digest of the step 2 response and the step 2 signing scope.
+ *
+ * No other grant version is accepted: `respond/0.5` service item 2 refuses a
+ * carried grant of any other version, and grant 0.4 and before require an
+ * `assertionMethod` proof, which an approver at level 2 or 3 cannot make.
+ * A grant proved by the starter or lock key is refused whatever relationship
+ * its proof names (VTI-KEY-235).
  *
  * @throws {OobVerificationError}
  */
@@ -368,6 +400,12 @@ export async function verifyOobGrant(
   raw: unknown,
   params: VerifyGrantParams,
 ): Promise<VerifiedGrant> {
+  const offered = params.signingScope;
+  if (offered !== undefined) {
+    const bad = offered.find((f) => isExcludedFromDelegation(f));
+    if (bad !== undefined)
+      throw new TypeError(`signingScope may not offer ${bad}`);
+  }
   const doc = raw as OobDocument<unknown> | null;
   if (doc && typeof doc === "object" && doc.issuer !== params.identifiedDid) {
     fail(
@@ -375,23 +413,45 @@ export async function verifyOobGrant(
       "grant is not issued by the DID that proved membership",
     );
   }
+  // VTI-KEY-235: a key acting for the approver never signs its decision. The
+  // proof's method must be the issuer's own (checkProofShape), and the issuer
+  // may not be one of the exchange's throwaway keys.
+  if (
+    params.identifiedDid === params.sessionKey ||
+    params.identifiedDid === params.approverKey
+  ) {
+    fail("issuer_mismatch", "grant issuer is a key acting for the approver");
+  }
   const v = await verifyDidDocument<GrantPayload>(
     raw,
     OOB_TYPES.grant,
-    "assertionMethod",
+    "authentication",
     params.resolver,
     params,
   );
   const p = v.payload;
+  for (const k of Object.keys(p)) {
+    if (!GRANT_MEMBERS.has(k)) fail("malformed", `unexpected member ${k}`);
+  }
+  // The request's purpose; this SDK opens `login` requests only.
+  if (p.purpose !== "login")
+    fail("context_mismatch", "grant purpose is not the request's");
+  if ("aclScope" in p) fail("malformed", "aclScope is deviceEnrol only");
   if (p.decision !== "approve" && p.decision !== "decline") {
     fail("malformed", "decision must be approve or decline");
   }
-  // Integer epoch seconds only (C9); RFC 3339 is refused.
-  if (!Number.isSafeInteger(p.notAfter) || p.notAfter < 0)
-    fail("malformed", "notAfter must be integer epoch seconds");
-  const notAfter = new Date(p.notAfter * 1000);
+  const ends = parseRfc3339(p.sessionEndsAt);
+  if (!Number.isFinite(ends))
+    fail("malformed", "sessionEndsAt must be an RFC 3339 date-time");
   if (typeof p.contextDigest !== "string")
     fail("malformed", "missing contextDigest");
+  if (
+    p.signingScope !== undefined &&
+    (!Array.isArray(p.signingScope) ||
+      !p.signingScope.every((f) => typeof f === "string"))
+  ) {
+    fail("malformed", "signingScope must be an array of strings");
+  }
   if (p.requestId !== params.requestId)
     fail("request_mismatch", "grant names another request");
   if (p.approverKey !== params.approverKey)
@@ -413,7 +473,86 @@ export async function verifyOobGrant(
       "contextDigest does not match the step 2 response",
     );
   }
-  return { ...v, decision: p.decision, notAfter };
+  if (!sameScope(p.signingScope, offered)) {
+    fail("context_mismatch", "signingScope differs from step 2's");
+  }
+  return { ...v, decision: p.decision, sessionEndsAt: new Date(ends) };
+}
+
+function sameScope(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.length === b.length && a.every((f, i) => f === b[i]);
+}
+
+/**
+ * Task families a starter key never signs for, whatever a `signingScope`
+ * names (`grant/0.5` consumer item 6, `prove/0.6` service item 8). They
+ * cover the approval tasks `grant/0.5` item 6.1 names in every version —
+ * `auth/oob/grant`, `auth/step-up/approve-response`, `task-consent/decision`
+ * and `confirm/response` — which from `grant/0.5` are signed for
+ * `authentication` as a delegated document is, so only the task, never the
+ * proof purpose, tells them apart (VTI-KEY-235).
+ */
+export const DELEGATION_EXCLUDED_FAMILIES = [
+  "auth",
+  "acl",
+  "consent",
+  "task-consent",
+  "confirm",
+] as const;
+
+/** Whether a slug lies in `family`, matched on whole segments. */
+function underFamily(slug: string, family: string): boolean {
+  return slug === family || slug.startsWith(family + "/");
+}
+
+/**
+ * True when `slugOrFamily` lies under a family that may never be delegated
+ * ({@link DELEGATION_EXCLUDED_FAMILIES}), or is a parent of one: offering
+ * `""`-like broad scopes would cover excluded tasks.
+ */
+export function isExcludedFromDelegation(slugOrFamily: string): boolean {
+  const s = slugOrFamily.replace(/^\/+|\/+$/g, "");
+  if (s === "") return true;
+  return DELEGATION_EXCLUDED_FAMILIES.some(
+    (f) => underFamily(s, f) || underFamily(f, s),
+  );
+}
+
+/** The slug of a `https://trusttasks.org/spec/<slug>/<version>` Type URI. */
+function taskSlug(typeUri: string): string | null {
+  const m =
+    /^https:\/\/trusttasks\.org\/spec\/([a-z0-9-]+(?:\/[a-z0-9-]+)*)\/\d+\.\d+(?:#[A-Za-z0-9_-]+)?$/.exec(
+      typeUri,
+    );
+  return m ? m[1] : null;
+}
+
+/**
+ * For a site that accepts documents signed by the starter key under a grant's
+ * `signingScope` (`grant/0.5` consumer item 4): whether a document of
+ * `typeUri` falls inside the scope and outside the task exclusions of item
+ * 6.1. A document of an approval task — `auth/oob/grant`,
+ * `auth/step-up/approve-response`, `task-consent/decision`,
+ * `confirm/response` — is refused in every version, whatever its proof
+ * purpose. The other exclusions of item 6 (operations that confer or
+ * withdraw authority, give or withdraw consent, publish the member's data,
+ * or vouch for an identifier) depend on what the document would do, and
+ * stay the caller's to apply, as do the live-session and recipient checks.
+ */
+export function isDelegatedTaskPermitted(
+  typeUri: string,
+  signingScope: readonly string[] | undefined,
+): boolean {
+  if (!signingScope || signingScope.length === 0) return false;
+  const slug = taskSlug(typeUri);
+  if (slug === null) return false;
+  if (DELEGATION_EXCLUDED_FAMILIES.some((f) => underFamily(slug, f)))
+    return false;
+  return signingScope.some((f) => underFamily(slug, f));
 }
 
 /**

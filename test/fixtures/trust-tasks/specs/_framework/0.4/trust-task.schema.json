@@ -4,7 +4,11 @@
   "title": "Trust Task document — framework envelope (0.4)",
   "description": "The outer structure of a Trust Task document, per SPEC.md §4.2. This is the schema SPEC §7.2 item 1 requires a conforming consumer to validate the outer document against, selected by the target framework version the Trust Task specification declares (§7.3 item 3) — not by the version in the document's own type member. A complete validation composes this schema with the task-specific payload schema obtained from the document's type (§6.3).\n\nAdditive over 0.3: the optional `ceremony` member is new (§4.11); every other member is unchanged, and every document conforming to 0.3 conforms to 0.4.\n\nDescriptive, not a tightening: `additionalProperties` is true because §4.2 states a document MAY carry additional top-level members, and §7.2 requires a consumer to preserve — while not acting on — members it does not recognize.",
   "type": "object",
-  "required": ["id", "type", "payload"],
+  "required": [
+    "id",
+    "type",
+    "payload"
+  ],
   "additionalProperties": true,
   "properties": {
     "id": {
@@ -25,7 +29,10 @@
     "ceremony": {
       "type": "object",
       "description": "Records that this document is a step of a Trust Ceremony — a flow composed of several Trust Tasks (§4.11).\n\nOptional in every sense that matters. No Trust Task specification declares anything about ceremonies, a document without this member is fully conforming, and a consumer that does not implement ceremonies processes the document unchanged under the §7.2 pipeline. Ignoring the member is always safe, because §4.11.4 forbids deriving authority from it: there is nothing a ceremony-aware consumer may do that an unaware one omits.\n\nCovered by `proof` when present, which is what binds a step to one enactment and one definition and prevents it being lifted into another (§4.11.3).",
-      "required": ["enactment", "step"],
+      "required": [
+        "enactment",
+        "step"
+      ],
       "additionalProperties": false,
       "properties": {
         "enactment": {
@@ -68,7 +75,10 @@
           "description": "The steps this one follows, each named by document identifier and digest. A SET rather than a single predecessor, so a flow with concurrent branches is expressible and a linear chain is the degenerate case. An unresolvable entry means the holder lacks a document, not that the document is invalid.",
           "items": {
             "type": "object",
-            "required": ["id", "digestMultibase"],
+            "required": [
+              "id",
+              "digestMultibase"
+            ],
             "additionalProperties": false,
             "properties": {
               "id": {
@@ -86,7 +96,9 @@
         }
       },
       "dependentRequired": {
-        "definition": ["definitionDigest"]
+        "definition": [
+          "definitionDigest"
+        ]
       }
     },
     "type": {
@@ -120,7 +132,11 @@
       "description": "The task-specific body. Its internal structure is governed by the Trust Task specification identified by type, and is validated separately against that specification's payload schema (§4.5, §7.2 item 2). The framework constrains it only to be an object."
     },
     "@context": {
-      "type": ["string", "array", "object"],
+      "type": [
+        "string",
+        "array",
+        "object"
+      ],
       "description": "If present, enables JSON-LD processing of the document (§4.6). A consumer that does not implement JSON-LD MUST ignore it."
     },
     "proof": {

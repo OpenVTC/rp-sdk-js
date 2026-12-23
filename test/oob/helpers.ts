@@ -7,6 +7,7 @@ import {
   didKeyVerificationMethod,
   DidKeyDocumentResolver,
   ed25519DidKey,
+  isoSeconds,
   MemoryOobRequestStore,
   OOB_TYPES,
   OobSignInService,
@@ -121,7 +122,8 @@ export function setup(overrides: Partial<OobSignInServiceOptions> = {}) {
     origin: ORIGIN,
     store,
     resolver: new DidKeyDocumentResolver(resolver),
-    responseSigner: service.assertion,
+    // The service's operational key, under `authentication` (VTI-KEY-087).
+    responseSigner: service.auth,
     isActiveMember: async (did) => members.has(did),
     displayName: async (did) => (did === alice.did ? "Alice" : undefined),
     redeemHoldMs: 0,
@@ -150,10 +152,8 @@ export async function sign<P>(
     parentThreadId: extra.parentThreadId,
     now: extra.now,
   });
-  // did:key (starter and lock) documents sign for authentication.
-  const proofPurpose =
-    extra.proofPurpose ??
-    (issuer.did.startsWith("did:key:") ? "authentication" : "assertionMethod");
+  // Every auth/oob document is signed for authentication.
+  const proofPurpose = extra.proofPurpose ?? "authentication";
   return signOobDocument(doc, signer, { proofPurpose, now: extra.now });
 }
 
@@ -192,21 +192,26 @@ export async function grantDoc(
     step2: unknown;
     decision?: "approve" | "decline";
     origin?: string;
+    signingScope?: string[];
   },
 ) {
+  // grant/0.5: the member's operational key, for `authentication`
+  // (VTI-KEY-089).
   return sign(
     OOB_TYPES.grant,
     who,
-    who.assertion,
+    who.auth,
     {
       requestId: p.requestId,
+      purpose: "login",
       decision: p.decision ?? "approve",
       sessionKey: p.sessionKey,
       approverKey: p.approverKey,
       origin: p.origin ?? ORIGIN,
       contextDigest: computeContextDigest(p.step2),
-      notAfter: Math.floor(Date.now() / 1000) + 3600,
+      sessionEndsAt: isoSeconds(new Date(Date.now() + 3600_000)),
+      ...(p.signingScope ? { signingScope: p.signingScope } : {}),
     },
-    { proofPurpose: "assertionMethod" },
+    { proofPurpose: "authentication" },
   );
 }

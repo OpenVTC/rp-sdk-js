@@ -1,2 +1,2 @@
-37b1fdbc74387143f31ccf76b0957fb55ffca795
-Copied from dtgwg-trust-tasks-tf branch feat/auth-oob at the commit above. Replace with the published @openvtc/trust-tasks package once released.
+451e1af1b6e528ade65998276828824eb3f55cff
+Copied from dtgwg-trust-tasks-tf main at the commit above: the auth/oob versions the SDK speaks (request 0.3, claim 0.4, identify 0.2, prove 0.6, respond 0.5, grant 0.5, redeem 0.7, cancel 0.1), trust-task-next-step 0.1, and every schema they reference. Replace with the published @openvtc/trust-tasks package once released.

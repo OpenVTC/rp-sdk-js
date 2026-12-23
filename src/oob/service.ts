@@ -28,16 +28,22 @@ import {
 import {
   OOB_ERRORS as E,
   OOB_TYPES,
+  OOB_TYPE_BASE,
   TRUST_TASK_ERROR_TYPE,
+  TRUST_TASK_NEXT_STEP_TYPE,
   isMatchNumber,
+  parseRfc3339,
   type CancelPayload,
   type GrantPayload,
+  type NextStepPayload,
   type OobDocument,
   type OobErrorCode,
   type OobRequestState,
   type ProvePayload,
   type RedeemPayload,
+  type RedeemPendingHint,
   type RedeemResponse,
+  type RedeemStateResponse,
   type RequestPayload,
   type RequestResponse,
   type RespondPayload,
@@ -157,6 +163,8 @@ export class OobError extends Error {
       case E.notClaimant:
       case E.notStarter:
         return 403;
+      case E.unsupportedVersion:
+        return 422;
       case E.malformedRequest:
       case E.keyUnsupported:
       case E.purposeUnsupported:
@@ -216,7 +224,14 @@ export interface OobSignInServiceOptions {
   store: OobRequestStore;
   /** Resolves member DIDs. Cache their documents. */
   resolver: DidDocumentResolver;
-  /** The service's `assertionMethod` key, for the step 1 and 2 responses. */
+  /**
+   * The service's `operational` key, listed under `authentication` in its DID
+   * document, which signs the step 1 and step 2 responses for
+   * `authentication` (`claim/0.4`, `prove/0.6`; VTI-KEY-087). Never an
+   * `attestation` key: on an identity at key assurance level 2 or 3,
+   * `assertionMethod` lists only `attestation` keys, which the service
+   * process does not hold (VTI-KEY-110, VTI-KEY-111).
+   */
   responseSigner: EddsaJcsSigner;
   /** Is this DID an active member? Called before any DID resolution. */
   isActiveMember(did: string): Promise<boolean>;
@@ -247,11 +262,23 @@ export interface OobSignInServiceOptions {
 /** What {@link OobSignInService.handle} returns. */
 export interface OobHandleResult {
   status: number;
-  /** A `#response` document or a `trust-task-error` document. */
+  /**
+   * A `#response` document, a `trust-task-next-step` document (a held
+   * `redeem` before approval) or a `trust-task-error` document.
+   */
   body: OobDocument<unknown>;
   /** Set on a successful redeem only. */
   session?: OobSession;
 }
+
+/** What {@link OobSignInService.redeem} decides (`redeem/0.7`). */
+export type OobRedeemOutcome =
+  /** Approved and consumed: create this session. */
+  | { outcome: "session"; session: OobSession }
+  /** Declined or cancelled: answered with `{ state }`. */
+  | { outcome: "ended"; response: RedeemStateResponse }
+  /** Not decided yet: answered with a next step to poll again. */
+  | { outcome: "pending"; hint: RedeemPendingHint };
 
 const FINAL: OobRequestState[] = [
   "consumed",
@@ -309,11 +336,14 @@ export class OobSignInService {
         case OOB_TYPES.respond:
           return this.ok(raw, await this.respond(raw));
         case OOB_TYPES.redeem: {
-          const session = await this.redeem(raw, conn);
+          const r = await this.redeem(raw, conn);
+          if (r.outcome === "pending") return this.nextStep(raw, r.hint);
+          if (r.outcome === "ended") return this.ok(raw, r.response);
+          const { session } = r;
           const body: RedeemResponse = {
             subject: session.subject,
             displayName: session.displayName,
-            notAfter: Math.floor(session.notAfter.getTime() / 1000),
+            sessionEndsAt: isoSeconds(session.notAfter),
             amr: session.amr,
             ...(session.ext ? { ext: session.ext } : {}),
           };
@@ -322,6 +352,17 @@ export class OobSignInService {
         case OOB_TYPES.cancel:
           return this.ok(raw, await this.cancel(raw));
         default:
+          // Another version of a family task: earlier ones need an
+          // `assertionMethod` proof this service does not make or accept.
+          if (
+            typeof type === "string" &&
+            type.startsWith(OOB_TYPE_BASE + "/")
+          ) {
+            throw new OobError(
+              E.unsupportedVersion,
+              `unsupported version ${type}`,
+            );
+          }
           throw new OobError(
             E.malformedRequest,
             `unsupported type ${String(type)}`,
@@ -361,6 +402,29 @@ export class OobSignInService {
         recipient: req.issuer,
         issuedAt: isoSeconds(this.o.now()),
         ...threadOf(raw),
+        ...parentThreadOf(raw),
+        payload,
+      },
+    };
+  }
+
+  /** `redeem/0.7` service item 2: "poll again", in the poll's thread. */
+  private nextStep(raw: unknown, hint: RedeemPendingHint): OobHandleResult {
+    const req = raw as OobDocument<unknown>;
+    const payload: NextStepPayload = {
+      expects: [{ typeUri: OOB_TYPES.redeem, hint }],
+      continuation: "resubmit",
+      inResponseTo: { typeUri: OOB_TYPES.redeem, id: req.id },
+    };
+    return {
+      status: 200,
+      body: {
+        id: `urn:uuid:${crypto.randomUUID()}`,
+        type: TRUST_TASK_NEXT_STEP_TYPE,
+        issuer: this.o.serviceDid,
+        recipient: req.issuer,
+        issuedAt: isoSeconds(this.o.now()),
+        ...threadOf(raw),
         payload,
       },
     };
@@ -374,13 +438,14 @@ export class OobSignInService {
     conn: OobConnection = {},
   ): Promise<RequestResponse> {
     const v = this.verifyKeyDoc<RequestPayload>(raw, OOB_TYPES.request);
+    // `deviceEnrol` (request/0.3) is a VTA's purpose, not a sign-in service's.
     if (v.payload.purpose !== "login")
       throw new OobError(E.purposeUnsupported, "purpose must be login");
     if (v.payload.mode !== "scan")
       throw new OobError(E.modeUnsupported, "mode must be scan");
     await this.fresh(v.id);
     const now = this.o.now();
-    // Whole seconds, so `_exp` and `claimDeadline` say the same thing.
+    // Whole seconds, so `_exp` and `claimClosesAt` say the same thing.
     const claimDeadline =
       Math.floor(now.getTime() / 1000) * 1000 + this.o.claimWindowSecs * 1000;
     const requestId = base64urlnopad.encode(
@@ -403,7 +468,7 @@ export class OobSignInService {
       },
       claimDeadline,
     });
-    return { requestId, claimDeadline: claimDeadline / 1000 };
+    return { requestId, claimClosesAt: isoSeconds(new Date(claimDeadline)) };
   }
 
   // ---- claim (7.3) -------------------------------------------------------
@@ -433,7 +498,7 @@ export class OobSignInService {
     };
     if (!(await this.cas(rec, next)))
       throw new OobError(E.alreadyClaimed, "already claimed");
-    return this.signed(raw, v.approverKey, this.step1(next));
+    return this.signed(raw, v.approverKey, next.requestId, this.step1(next));
   }
 
   // ---- prove (7.4) -------------------------------------------------------
@@ -502,7 +567,12 @@ export class OobSignInService {
       requester: { ...rec.requester, sameNetwork },
       identifiedAs: verified.did,
     };
-    const signed = await this.signed(raw, rec.approverKey!, step2);
+    const signed = await this.signed(
+      raw,
+      rec.approverKey!,
+      rec.requestId,
+      step2,
+    );
     const next: OobRequestRecord = {
       ...rec,
       state: "identified",
@@ -585,12 +655,17 @@ export class OobSignInService {
   // ---- redeem (7.6) ------------------------------------------------------
 
   /**
-   * `auth/oob/redeem`: a long poll. Holds an undecided request for up to
-   * `redeemHoldMs`, then refuses with retryable `pending`
-   * (`details.state`, and `details.matchNumber` once claimed). On approval,
-   * consumes the request and returns the session to create.
+   * `auth/oob/redeem/0.7`: a long poll. Holds an undecided request for up to
+   * `redeemHoldMs`, then answers `pending` with the hint for a next step
+   * (`state`, and `matchNumber` once claimed). A declined or cancelled
+   * request is `ended`. On approval, consumes the request and returns the
+   * session to create; a member no longer active by then is `ended` as
+   * declined (item 4).
    */
-  async redeem(raw: unknown, conn: OobConnection = {}): Promise<OobSession> {
+  async redeem(
+    raw: unknown,
+    conn: OobConnection = {},
+  ): Promise<OobRedeemOutcome> {
     const v = this.verifyKeyDoc<RedeemPayload>(raw, OOB_TYPES.redeem);
     if (typeof v.payload.requestId !== "string") {
       throw new OobError(E.malformedRequest, "requestId missing");
@@ -613,20 +688,19 @@ export class OobSignInService {
         rec = await this.current(rec.requestId);
         if (rec.state === "approved") return await this.consume(rec);
         if (rec.state === "declined" || rec.state === "cancelled") {
-          throw new OobError(E.declined, `request ${rec.state}`, {
-            state: rec.state,
-          });
+          return { outcome: "ended", response: { state: rec.state } };
         }
         if (rec.state === "expired" || rec.state === "consumed") {
-          throw new OobError(E.requestExpired, "request expired", {
-            state: rec.state,
-          });
+          throw new OobError(E.requestExpired, "request expired");
         }
         if (Date.now() >= until || conn.signal?.aborted) {
-          throw new OobError(E.pending, "not decided yet", {
-            state: rec.state,
-            ...(rec.matchNumber ? { matchNumber: rec.matchNumber } : {}),
-          });
+          return {
+            outcome: "pending",
+            hint: {
+              state: rec.state,
+              ...(rec.matchNumber ? { matchNumber: rec.matchNumber } : {}),
+            },
+          };
         }
         await this.wait(
           rec.requestId,
@@ -639,7 +713,7 @@ export class OobSignInService {
     }
   }
 
-  private async consume(rec: OobRequestRecord): Promise<OobSession> {
+  private async consume(rec: OobRequestRecord): Promise<OobRedeemOutcome> {
     const next = {
       ...rec,
       state: "consumed" as const,
@@ -648,9 +722,14 @@ export class OobSignInService {
     if (!(await this.cas(rec, next)))
       throw new OobError(E.requestExpired, "already redeemed");
     const did = rec.identifiedDid!;
+    // A failed re-check is a decline, with no reason (redeem/0.7 item 4).
     if (!(await this.o.isActiveMember(did)))
-      throw new OobError(E.notAuthorized, "not authorized");
-    const grantNotAfter = rec.grant!.payload.notAfter * 1000;
+      return { outcome: "ended", response: { state: "declined" } };
+    const grantNotAfter = parseRfc3339(rec.grant!.payload.sessionEndsAt);
+    // A record stored by an earlier release carries no sessionEndsAt: fail
+    // closed rather than open a session of unknown length.
+    if (!Number.isFinite(grantNotAfter))
+      return { outcome: "ended", response: { state: "declined" } };
     const limit = this.o.now().getTime() + this.o.sessionLimitSecs * 1000;
     const displayName = (await this.o.displayName?.(did)) || did;
     const session: OobSession = {
@@ -666,7 +745,7 @@ export class OobSignInService {
     };
     const ext = await this.o.redeemExt?.(session);
     if (ext && Object.keys(ext).length > 0) session.ext = ext;
-    return session;
+    return { outcome: "session", session };
   }
 
   // ---- cancel ------------------------------------------------------------
@@ -813,13 +892,14 @@ export class OobSignInService {
       service: { did: this.o.serviceDid, name: this.o.serviceName },
       origin: rec.origin,
       purpose: rec.purpose,
-      decisionDeadline: Math.floor(rec.decisionDeadline! / 1000),
+      decisionClosesAt: isoSeconds(new Date(rec.decisionDeadline!)),
     };
   }
 
   private async signed<P>(
     raw: unknown,
     recipient: string,
+    requestId: string,
     payload: P,
   ): Promise<OobDocument<P>> {
     const req = raw as OobDocument<unknown>;
@@ -828,11 +908,14 @@ export class OobSignInService {
       issuer: this.o.serviceDid,
       recipient,
       threadId: req.id,
+      parentThreadId: requestId,
       payload,
       now: this.o.now(),
     });
+    // Step 1 and step 2 are the service's operational replies to the lock
+    // key: signed for `authentication` (claim/0.4, prove/0.6; VTI-KEY-087).
     return signOobDocument(doc, this.o.responseSigner, {
-      proofPurpose: "assertionMethod",
+      proofPurpose: "authentication",
       now: this.o.now(),
     });
   }
@@ -841,6 +924,11 @@ export class OobSignInService {
 function threadOf(raw: unknown): { threadId?: string } {
   const id = (raw as { id?: unknown } | null)?.id;
   return typeof id === "string" ? { threadId: id } : {};
+}
+
+function parentThreadOf(raw: unknown): { parentThreadId?: string } {
+  const p = (raw as { parentThreadId?: unknown } | null)?.parentThreadId;
+  return typeof p === "string" ? { parentThreadId: p } : {};
 }
 
 function mapVerification(e: unknown): OobError {

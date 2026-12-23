@@ -4,7 +4,9 @@ import {
   OOB_ERRORS as E,
   OOB_TYPES,
   OobError,
+  TRUST_TASK_NEXT_STEP_TYPE,
   type OobDocument,
+  type OobRedeemOutcome,
   type Step2Response,
 } from "../../src/index.js";
 import {
@@ -32,11 +34,17 @@ async function code(p: Promise<unknown>): Promise<string> {
 
 async function opened(env = setup()) {
   const kb = didKey();
-  const { requestId, claimDeadline } = await env.svc.request(
+  const { requestId, claimClosesAt } = await env.svc.request(
     await requestDoc(kb),
     { ip: "203.0.113.5", location: "Singapore, SG" },
   );
-  return { ...env, kb, requestId, claimDeadline };
+  return { ...env, kb, requestId, claimClosesAt };
+}
+
+/** The session of a redeem, or a failure naming the outcome. */
+function sessionOf(r: OobRedeemOutcome) {
+  if (r.outcome !== "session") throw new Error(`redeem was ${r.outcome}`);
+  return r.session;
 }
 
 async function claimed(env = setup()) {
@@ -68,13 +76,21 @@ const respond = (ka: TestKey, grant: OobDocument<unknown>) =>
 describe("OobSignInService", () => {
   it("runs the whole flow: request, claim, prove, respond, redeem", async () => {
     const p = await proved();
-    expect(Number.isInteger(p.claimDeadline)).toBe(true);
+    expect(p.claimClosesAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(p.step1.payload.service).toEqual({
       did: p.service.did,
       name: "Example Community",
     });
     expect(JSON.stringify(p.step1.payload)).not.toContain("Singapore");
-    expect(p.step1.proof?.proofPurpose).toBe("assertionMethod");
+    // VTI-KEY-087: step 1 and step 2 are signed by the operational key, for
+    // authentication, never for assertionMethod.
+    for (const step of [p.step1, p.step2]) {
+      expect(step.proof?.proofPurpose).toBe("authentication");
+      expect(step.proof?.verificationMethod).toBe(
+        p.service.auth.verificationMethod,
+      );
+      expect(step.parentThreadId).toBe(p.requestId);
+    }
     const s2 = p.step2.payload as Step2Response;
     expect(s2.sessionKey).toBe(p.kb.did);
     expect(s2.requester.sameNetwork).toBe(true);
@@ -82,11 +98,22 @@ describe("OobSignInService", () => {
     expect(s2.identifiedAs).toBe(p.alice.did);
     expect(JSON.stringify(s2)).not.toContain("203.0.113.5");
 
-    // Before approval, redeem says pending and gives the number to K_b only.
-    const pending = await p.svc.handle(await redeemDoc(p.kb, p.requestId));
-    expect(pending.body.payload).toMatchObject({
-      code: E.pending,
-      details: { state: "identified", matchNumber: p.matchNumber },
+    // Before approval, redeem answers a next step that gives the number to
+    // K_b only (redeem/0.7 item 2).
+    const poll = await redeemDoc(p.kb, p.requestId);
+    const pending = await p.svc.handle(poll);
+    expect(pending.status).toBe(200);
+    expect(pending.body.type).toBe(TRUST_TASK_NEXT_STEP_TYPE);
+    expect(pending.body.threadId).toBe(poll.id);
+    expect(pending.body.payload).toEqual({
+      expects: [
+        {
+          typeUri: OOB_TYPES.redeem,
+          hint: { state: "identified", matchNumber: p.matchNumber },
+        },
+      ],
+      continuation: "resubmit",
+      inResponseTo: { typeUri: OOB_TYPES.redeem, id: poll.id },
     });
 
     const grant = await grantDoc(p.alice, {
@@ -124,6 +151,17 @@ describe("OobSignInService", () => {
         svc.request(
           await sign(OOB_TYPES.request, kb, kb.signer, {
             purpose: "step-up",
+            mode: "scan",
+          }),
+        ),
+      ),
+    ).toBe(E.purposeUnsupported);
+    // request/0.3 defines deviceEnrol; this service serves login only.
+    expect(
+      await code(
+        svc.request(
+          await sign(OOB_TYPES.request, kb, kb.signer, {
+            purpose: "deviceEnrol",
             mode: "scan",
           }),
         ),
@@ -221,9 +259,10 @@ describe("OobSignInService", () => {
       identify: await identifyDoc(c.alice, c.requestId, c.ka.did, wrong),
     });
     expect(await code(c.svc.prove(doc))).toBe(E.numberMismatch);
-    expect(await code(c.svc.redeem(await redeemDoc(c.kb, c.requestId)))).toBe(
-      E.declined,
-    );
+    expect(await c.svc.redeem(await redeemDoc(c.kb, c.requestId))).toEqual({
+      outcome: "ended",
+      response: { state: "declined" },
+    });
   });
 
   it("prove: a bad identify signature declines with notAuthorized", async () => {
@@ -278,10 +317,9 @@ describe("OobSignInService", () => {
     });
     await p.svc.respond(await respond(p.ka, grant));
     const r = await p.svc.handle(await redeemDoc(p.kb, p.requestId));
-    expect(r.body.payload).toMatchObject({
-      code: E.declined,
-      details: { state: "declined" },
-    });
+    expect(r.status).toBe(200);
+    expect(r.body.type).toBe(OOB_TYPES.redeem + "#response");
+    expect(r.body.payload).toEqual({ state: "declined" });
   });
 
   it("respond: a member removed mid-flow is refused", async () => {
@@ -296,6 +334,75 @@ describe("OobSignInService", () => {
     expect(await code(p.svc.respond(await respond(p.ka, grant)))).toBe(
       E.notAuthorized,
     );
+  });
+
+  it("respond: refuses a grant signed for assertionMethod (VTI-KEY-089)", async () => {
+    const p = await proved();
+    const grant = await sign(
+      OOB_TYPES.grant,
+      p.alice,
+      p.alice.assertion,
+      (
+        await grantDoc(p.alice, {
+          requestId: p.requestId,
+          sessionKey: p.kb.did,
+          approverKey: p.ka.did,
+          step2: p.step2,
+        })
+      ).payload,
+      { proofPurpose: "assertionMethod" },
+    );
+    expect(await code(p.svc.respond(await respond(p.ka, grant)))).toBe(
+      E.notAuthorized,
+    );
+    expect((await p.store.get(p.requestId))!.state).toBe("declined");
+  });
+
+  it("respond: refuses a grant with a signingScope step 2 did not offer", async () => {
+    const p = await proved();
+    const grant = await grantDoc(p.alice, {
+      requestId: p.requestId,
+      sessionKey: p.kb.did,
+      approverKey: p.ka.did,
+      step2: p.step2,
+      signingScope: ["vtc/directory"],
+    });
+    expect(await code(p.svc.respond(await respond(p.ka, grant)))).toBe(
+      E.contextMismatch,
+    );
+  });
+
+  it("refuses earlier versions of the family with unsupportedVersion", async () => {
+    const { svc } = setup();
+    const kb = didKey();
+    for (const old of [
+      "https://trusttasks.org/spec/auth/oob/claim/0.3",
+      "https://trusttasks.org/spec/auth/oob/prove/0.5",
+      "https://trusttasks.org/spec/auth/oob/respond/0.4",
+      "https://trusttasks.org/spec/auth/oob/redeem/0.1",
+    ]) {
+      const r = await svc.handle(
+        await sign(old, kb, kb.signer, { requestId: "A".repeat(22) }),
+      );
+      expect(r.status).toBe(422);
+      expect(r.body.payload).toMatchObject({ code: E.unsupportedVersion });
+    }
+  });
+
+  it("redeem: a member removed after approval is declined, not signed in", async () => {
+    const p = await proved();
+    const grant = await grantDoc(p.alice, {
+      requestId: p.requestId,
+      sessionKey: p.kb.did,
+      approverKey: p.ka.did,
+      step2: p.step2,
+    });
+    await p.svc.respond(await respond(p.ka, grant));
+    p.members.delete(p.alice.did);
+    const r = await p.svc.handle(await redeemDoc(p.kb, p.requestId));
+    expect(r.body.payload).toEqual({ state: "declined" });
+    expect(r.session).toBeUndefined();
+    expect((await p.store.get(p.requestId))!.state).toBe("consumed");
   });
 
   it("respond: a second decision is alreadyDecided", async () => {
@@ -333,11 +440,10 @@ describe("OobSignInService", () => {
       E.rateLimited,
     );
     const r = await first;
-    expect(r.body.payload).toEqual({
-      code: E.pending,
-      message: "not decided yet",
-      details: { state: "pending" },
-    });
+    expect(r.body.type).toBe(TRUST_TASK_NEXT_STEP_TYPE);
+    expect(
+      (r.body.payload as { expects: { hint: unknown }[] }).expects[0]!.hint,
+    ).toEqual({ state: "pending" });
   });
 
   it("redeem: a held poll wakes as soon as the request is approved", async () => {
@@ -352,7 +458,7 @@ describe("OobSignInService", () => {
     });
     const t = Date.now();
     await p.svc.respond(await respond(p.ka, grant));
-    expect((await poll).subject).toBe(p.alice.did);
+    expect(sessionOf(await poll).subject).toBe(p.alice.did);
     expect(Date.now() - t).toBeLessThan(500);
   });
 
@@ -364,10 +470,7 @@ describe("OobSignInService", () => {
       }),
     );
     const r = await c.svc.handle(await redeemDoc(c.kb, c.requestId));
-    expect(r.body.payload).toMatchObject({
-      code: E.declined,
-      details: { state: "cancelled" },
-    });
+    expect(r.body.payload).toEqual({ state: "cancelled" });
     const stranger = didKey();
     expect(
       await code(

@@ -24,10 +24,14 @@ import type { QrRenderOptions } from "../oob/qr.js";
 import {
   OOB_ERRORS,
   OOB_TYPES,
+  TRUST_TASK_NEXT_STEP_TYPE,
   isMatchNumber,
+  type NextStepPayload,
   type OobDocument,
   type RedeemResponse,
+  type RedeemStateResponse,
   type RequestResponse,
+  parseRfc3339,
 } from "../oob/types.js";
 import {
   generateStarterKey,
@@ -68,7 +72,12 @@ export type SignInState =
       notAfter: Date;
       ext?: Record<string, unknown>;
     }
-  | { status: "declined" }
+  /**
+   * `reason` `notAdministrator`: the identity the person approved with may
+   * not open this session (an administrators-only console). Say so, rather
+   * than that the request was refused (`redeem/0.7` starter item 3a).
+   */
+  | { status: "declined"; reason?: "notAdministrator" }
   | { status: "cancelled" }
   | { status: "expired" }
   | { status: "error"; code: string; message: string };
@@ -166,7 +175,7 @@ export class SignInError extends Error {
 }
 
 type PostResult =
-  | { ok: true; payload: unknown }
+  | { ok: true; type: unknown; payload: unknown }
   | {
       ok: false;
       code: string;
@@ -238,9 +247,11 @@ export class SignInController {
       );
       if (run !== this.run) return;
       if (!res.ok) throw new SignInError(res.code, res.message, res.details);
-      const { requestId, claimDeadline } = res.payload as RequestResponse;
-      // Integer epoch seconds only (C9), written into `_exp` unchanged.
-      const expSecs = claimDeadline;
+      const { requestId, claimClosesAt } = (res.payload ??
+        {}) as Partial<RequestResponse>;
+      // RFC 3339 on the wire (request/0.2 on); `_exp` stays integer epoch
+      // seconds (TRIGGER-LINK.md).
+      const expSecs = Math.floor(parseRfc3339(claimClosesAt) / 1000);
       if (
         typeof requestId !== "string" ||
         !Number.isSafeInteger(expSecs) ||
@@ -374,16 +385,46 @@ export class SignInController {
       }
       if (run !== this.run) return;
       failures = 0;
-      if (res.ok) {
-        const body = (res.payload ?? {}) as Partial<RedeemResponse>;
-        if (
-          typeof body.subject !== "string" ||
-          !Number.isSafeInteger(body.notAfter)
-        ) {
+      if (res.ok && res.type === TRUST_TASK_NEXT_STEP_TYPE) {
+        // Not decided yet (redeem/0.7 item 2): validate the hint before
+        // showing the number, and act only on a next step naming redeem.
+        const hint = pendingHint(res.payload);
+        if (hint === null) {
           return this.fail(
             new SignInError(
               "malformedResponse",
-              "redeem returned no subject or no integer notAfter",
+              "redeem returned an unusable next step",
+            ),
+          );
+        }
+        if (hint.matchNumber && this.current.status === "waiting") {
+          this.clearTimers();
+          this.hideCode();
+          this.set({
+            status: "claimed",
+            requestId,
+            matchNumber: hint.matchNumber,
+          });
+        }
+        continue;
+      }
+      if (res.ok && res.type === `${OOB_TYPES.redeem}#response`) {
+        const body = (res.payload ?? {}) as Partial<
+          RedeemResponse & RedeemStateResponse
+        >;
+        if (body.state === "cancelled") return this.finish("cancelled");
+        if (body.state === "declined") {
+          return this.finish(
+            "declined",
+            body.reason === "notAdministrator" ? body.reason : undefined,
+          );
+        }
+        const ends = parseRfc3339(body.sessionEndsAt);
+        if (typeof body.subject !== "string" || !Number.isFinite(ends)) {
+          return this.fail(
+            new SignInError(
+              "malformedResponse",
+              "redeem returned no subject or no sessionEndsAt",
             ),
           );
         }
@@ -403,28 +444,23 @@ export class SignInController {
             typeof body.displayName === "string" && body.displayName
               ? body.displayName
               : body.subject,
-          notAfter: new Date(body.notAfter! * 1000),
+          notAfter: new Date(ends),
           ...(ext ? { ext } : {}),
         });
         return;
       }
+      if (res.ok) {
+        return this.fail(
+          new SignInError(
+            "malformedResponse",
+            `unexpected ${String(res.type)} from redeem`,
+          ),
+        );
+      }
       switch (res.code) {
-        case OOB_ERRORS.pending: {
-          const n = res.details?.matchNumber;
-          if (isMatchNumber(n) && this.current.status === "waiting") {
-            this.clearTimers();
-            this.hideCode();
-            this.set({ status: "claimed", requestId, matchNumber: n });
-          }
-          continue;
-        }
         case OOB_ERRORS.rateLimited:
           await sleep(1000);
           continue;
-        case OOB_ERRORS.declined:
-          return this.finish(
-            res.details?.state === "cancelled" ? "cancelled" : "declined",
-          );
         case OOB_ERRORS.requestExpired:
         case OOB_ERRORS.requestNotFound:
           return this.finish("expired");
@@ -436,13 +472,14 @@ export class SignInController {
 
   private async finish(
     status: "declined" | "cancelled" | "expired",
+    reason?: "notAdministrator",
   ): Promise<void> {
     this.run++;
     this.stopPolling();
     this.hideCode();
     this.requestId = null;
     await this.dropKey();
-    this.set({ status });
+    this.set(status === "declined" && reason ? { status, reason } : { status });
   }
 
   /** Stop the current request: abort the poll and tell the service. */
@@ -582,7 +619,8 @@ export class SignInController {
         !res.ok ||
         (typeof body?.type === "string" &&
           body.type.includes("/trust-task-error/"));
-      if (!isError) return { ok: true, payload: body?.payload };
+      if (!isError)
+        return { ok: true, type: body?.type, payload: body?.payload };
       const p = body?.payload ?? {};
       const code =
         typeof p.code === "string"
@@ -606,6 +644,38 @@ export class SignInController {
       signal?.removeEventListener("abort", onAbort);
     }
   }
+}
+
+/**
+ * The `PendingHint` of a `redeem/0.7` next step, validated as that schema
+ * says (`state`, and a `login` match number once claimed), or null. A next
+ * step whose `expects` names any task but redeem is refused.
+ */
+function pendingHint(payload: unknown): {
+  state: string;
+  matchNumber?: string;
+} | null {
+  const p = payload as Partial<NextStepPayload> | null;
+  const e = Array.isArray(p?.expects) ? p!.expects : null;
+  if (!e || e.length !== 1 || e[0]?.typeUri !== OOB_TYPES.redeem) return null;
+  const hint = e[0].hint as Record<string, unknown> | undefined;
+  if (!hint || typeof hint !== "object" || Array.isArray(hint)) return null;
+  if (Object.keys(hint).some((k) => k !== "state" && k !== "matchNumber"))
+    return null;
+  if (
+    hint.state !== "pending" &&
+    hint.state !== "claimed" &&
+    hint.state !== "identified"
+  )
+    return null;
+  if (hint.matchNumber !== undefined && !isMatchNumber(hint.matchNumber))
+    return null;
+  return {
+    state: hint.state,
+    ...(hint.matchNumber !== undefined
+      ? { matchNumber: hint.matchNumber as string }
+      : {}),
+  };
 }
 
 function sleep(ms: number): Promise<void> {

@@ -2,10 +2,11 @@
  * DID-document resolution with verification relationships.
  *
  * The SIOPv2 path only ever needed "the authentication key of this DID"
- * ({@link DidResolver}). The `auth/oob` family needs more: `identify` must be
- * signed by a key listed under `authentication`, and `grant` by one listed
- * under `assertionMethod` (contract C5). So this resolver returns the whole
- * document and {@link resolveRelationshipKey} picks the key.
+ * ({@link DidResolver}). The `auth/oob` family needs more: a key listed under
+ * a named relationship of the issuer's document. From `grant/0.5`, `identify`
+ * and `grant` are both checked under `authentication` (VTI-KEY-089); other
+ * Trust Tasks may still name `assertionMethod`. So this resolver returns the
+ * whole document and {@link resolveRelationshipKey} picks the key.
  */
 
 import { base58, base64urlnopad } from "@scure/base";
