@@ -349,6 +349,51 @@ class MultiMethodResolver implements DidResolver {
 }
 ```
 
+#### Resolving untrusted DIDs safely (VTI-LNK-061)
+
+The DIDs these resolvers are handed come from unauthenticated input. The
+issuer of an incoming `identify` or `grant`, the holder of an `id_token`, the
+responder of a `confirm/response`: each is read from the document **before**
+its proof is checked, because the proof can only be checked with the key the
+resolution returns. So a `did:web` or `did:webvh` host, and any endpoint your
+resolver derives from a DID document, is chosen by whoever sent the message.
+A resolver that fetches it naively lets any caller make your server connect
+to `127.0.0.1`, your cloud metadata service or a host on your private network.
+
+`OobSignInService` checks the `identify` issuer against `isActiveMember`
+before resolving it, which narrows this to member DIDs, but the grant, the
+SIOPv2 and confirm verifiers, and any resolver you call yourself, have no such
+gate. Every resolver you plug in that makes network requests **MUST** apply
+VTI-LNK-061 at connection time:
+
+- **Check every address after DNS resolution**, and connect only to a
+  globally reachable unicast address. Refuse anything the IANA IPv4 or IPv6
+  Special-Purpose Address Registry marks not globally reachable, and
+  multicast: among them `0.0.0.0/8`, loopback (`127.0.0.0/8`, `::1`), private
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), shared address space
+  (`100.64.0.0/10`), link-local and cloud metadata (`169.254.0.0/16`,
+  `fe80::/10`), unique-local (`fc00::/7`) and the unspecified address.
+- **Normalise before checking.** Convert an IPv4-mapped (`::ffff:0:0/96`) or
+  IPv4-compatible IPv6 address, and an address in the IPv4/IPv6 translation
+  prefix `64:ff9b::/96`, to the IPv4 address it embeds, and check that.
+- **Connect to the address you checked.** Do not hand the host name back to
+  an HTTP client that resolves it again: a second lookup can return a
+  different address (DNS rebinding). In Node, pass a `lookup` function to the
+  `https.Agent` (or undici `connect` option) that resolves, checks, and
+  returns only the checked address.
+- **Follow no redirect to an unchecked host.** Disable redirects, or check
+  every hop (scheme `https`, host name per the VTI-LNK-060 host rules, which
+  also refuse `did:web:localhost` and a ported `did:web`; address per the rules
+  above) before connecting.
+- Keep HTTPS certificate verification on, bound response size and time, and
+  cache resolved documents (method TTLs, e.g. 10 min for `did:webvh`).
+
+A blocklist alone is not enough; these checks are what make the blocklist
+hold. If your resolver runs behind a resolver service or an egress proxy,
+that component must apply the same checks. The SDK ships no network
+resolver and no guarded `fetch`: `KeyResolver` and `DidKeyDocumentResolver`
+resolve `did:key` in-process, with no network access.
+
 ## Roadmap
 
 Planned for follow-up minor versions:

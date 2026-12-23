@@ -49,6 +49,15 @@
   - A `deviceEnrol` request (`request/0.3`) is refused with
     `purposeUnsupported`.
 
+### Documentation
+
+- **README: resolving untrusted DIDs safely (VTI-LNK-061).** The DIDs handed
+  to a resolver come from unauthenticated messages, so a network resolver
+  must check every address at connect time, after DNS: globally reachable
+  unicast only, IPv4-mapped, IPv4-compatible and `64:ff9b::/96` addresses
+  normalised first, the connection made to the checked address, and no
+  redirect to an unchecked host. The SDK ships no network resolver.
+
 ### Added
 
 - `isDelegatedTaskPermitted(typeUri, signingScope)`,
