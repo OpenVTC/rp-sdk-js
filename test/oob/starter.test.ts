@@ -6,7 +6,11 @@ import {
   generateStarterKey,
   type SignInState,
 } from "../../src/browser.js";
-import { OOB_TYPES, type Step2Response } from "../../src/index.js";
+import {
+  OOB_TYPES,
+  TRUST_TASK_NEXT_STEP_TYPE,
+  type Step2Response,
+} from "../../src/index.js";
 import {
   claimDoc,
   didKey,
@@ -310,6 +314,97 @@ describe("browser starter", () => {
       .catch(() => undefined);
     await waitFor(h.states, "declined");
     h.signIn.destroy();
+  });
+
+  describe("redeem/0.7 answers from the service", () => {
+    /** A service that opens the request, then answers redeem with `body`. */
+    function scripted(redeemBody: Record<string, unknown>) {
+      return harness({
+        fetch: (async (_url: string, init: RequestInit) => {
+          const doc = JSON.parse(init.body as string);
+          const payload =
+            doc.type === OOB_TYPES.request
+              ? {
+                  requestId: "Hk2pQ9xV4mT7rW1sZ8yN3A",
+                  claimClosesAt: new Date(Date.now() + 120_000)
+                    .toISOString()
+                    .replace(/\.\d+Z$/, "Z"),
+                }
+              : undefined;
+          const body = payload
+            ? { type: `${doc.type}#response`, payload }
+            : doc.type === OOB_TYPES.redeem
+              ? redeemBody
+              : { type: `${doc.type}#response`, payload: {} };
+          return new Response(JSON.stringify(body), { status: 200 });
+        }) as typeof fetch,
+      });
+    }
+
+    it("says why a decline happened after approval (notAdministrator)", async () => {
+      const h = scripted({
+        type: `${OOB_TYPES.redeem}#response`,
+        payload: { state: "declined", reason: "notAdministrator" },
+      });
+      await h.signIn.start();
+      expect(await waitFor(h.states, "declined")).toEqual({
+        status: "declined",
+        reason: "notAdministrator",
+      });
+      h.signIn.destroy();
+    });
+
+    it("ignores a reason it does not know", async () => {
+      const h = scripted({
+        type: `${OOB_TYPES.redeem}#response`,
+        payload: { state: "declined", reason: "somethingElse" },
+      });
+      await h.signIn.start();
+      expect(await waitFor(h.states, "declined")).toEqual({
+        status: "declined",
+      });
+      h.signIn.destroy();
+    });
+
+    it("refuses a next step naming another task", async () => {
+      const h = scripted({
+        type: TRUST_TASK_NEXT_STEP_TYPE,
+        payload: {
+          expects: [
+            {
+              typeUri: "https://trusttasks.org/spec/auth/oob/claim/0.4",
+              hint: { state: "claimed", matchNumber: "47" },
+            },
+          ],
+          continuation: "resubmit",
+        },
+      });
+      await h.signIn.start();
+      expect(await waitFor(h.states, "error")).toMatchObject({
+        code: "malformedResponse",
+      });
+      expect(h.states.some((s) => s.status === "claimed")).toBe(false);
+      h.signIn.destroy();
+    });
+
+    it("refuses a hint that fails PendingHint", async () => {
+      const h = scripted({
+        type: TRUST_TASK_NEXT_STEP_TYPE,
+        payload: {
+          expects: [
+            {
+              typeUri: OOB_TYPES.redeem,
+              hint: { state: "claimed", matchNumber: "<b>47</b>" },
+            },
+          ],
+        },
+      });
+      await h.signIn.start();
+      expect(await waitFor(h.states, "error")).toMatchObject({
+        code: "malformedResponse",
+      });
+      h.signIn.destroy();
+    });
   });
 
   it("cancel sends auth/oob/cancel and reports cancelled", async () => {

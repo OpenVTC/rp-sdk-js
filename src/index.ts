@@ -140,6 +140,9 @@ export {
   verifyOobClaim,
   verifyOobIdentify,
   verifyOobGrant,
+  isDelegatedTaskPermitted,
+  isExcludedFromDelegation,
+  DELEGATION_EXCLUDED_FAMILIES,
   computeContextDigest,
   contextDigestsEqual,
 } from "./oob/verify.js";
@@ -164,6 +167,7 @@ export type {
   OobSession,
   OobSignInServiceOptions,
   OobHandleResult,
+  OobRedeemOutcome,
 } from "./oob/service.js";
 export { attachEddsaJcsProof, eddsaJcsHashInput, isoSeconds } from "./proof.js";
 export type { EddsaJcsSigner } from "./proof.js";

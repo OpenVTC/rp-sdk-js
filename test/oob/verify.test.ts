@@ -9,6 +9,8 @@ import {
   verifyDidKeyDocument,
   verifyOobClaim,
   verifyOobGrant,
+  isDelegatedTaskPermitted,
+  isExcludedFromDelegation,
   verifyOobIdentify,
   type OobDocument,
 } from "../../src/index.js";
@@ -355,10 +357,10 @@ describe("verifyOobGrant", () => {
     step2,
   };
 
-  it("accepts a grant signed for assertionMethod", async () => {
+  it("accepts a grant/0.5 signed for authentication", async () => {
     const v = await verifyOobGrant(await grantDoc(alice, base), params);
     expect(v.decision).toBe("approve");
-    expect(v.notAfter.getTime()).toBeGreaterThan(Date.now());
+    expect(v.sessionEndsAt.getTime()).toBeGreaterThan(Date.now());
     const d = await verifyOobGrant(
       await grantDoc(alice, { ...base, decision: "decline" }),
       {
@@ -368,6 +370,57 @@ describe("verifyOobGrant", () => {
       },
     );
     expect(d.decision).toBe("decline");
+  });
+
+  it("refuses every other grant version (respond/0.5 item 2)", async () => {
+    const g = await grantDoc(alice, base);
+    for (const old of ["0.1", "0.4"]) {
+      const doc = await sign(
+        `https://trusttasks.org/spec/auth/oob/grant/${old}`,
+        alice,
+        alice.assertion,
+        g.payload,
+        { proofPurpose: "assertionMethod" },
+      );
+      expect(await reasonOf(verifyOobGrant(doc, params))).toBe("wrong_type");
+    }
+  });
+
+  it("checks signingScope against step 2's offer", async () => {
+    const scoped = await grantDoc(alice, {
+      ...base,
+      signingScope: ["vtc/directory", "vtc/groups"],
+    });
+    expect(await reasonOf(verifyOobGrant(scoped, params))).toBe(
+      "context_mismatch",
+    );
+    const ok = await verifyOobGrant(scoped, {
+      ...params,
+      signingScope: ["vtc/directory", "vtc/groups"],
+    });
+    expect(ok.payload.signingScope).toEqual(["vtc/directory", "vtc/groups"]);
+    expect(
+      await reasonOf(
+        verifyOobGrant(scoped, {
+          ...params,
+          signingScope: ["vtc/groups", "vtc/directory"],
+        }),
+      ),
+    ).toBe("context_mismatch");
+    await expect(
+      verifyOobGrant(scoped, { ...params, signingScope: ["auth/oob"] }),
+    ).rejects.toThrow(TypeError);
+  });
+
+  it("refuses a grant whose issuer is a key acting for the approver (VTI-KEY-235)", async () => {
+    expect(
+      await reasonOf(
+        verifyOobGrant(await grantDoc(alice, base), {
+          ...params,
+          identifiedDid: kb.did,
+        }),
+      ),
+    ).toBe("issuer_mismatch");
   });
 
   it("covers every binding failure", async () => {
@@ -419,28 +472,90 @@ describe("verifyOobGrant", () => {
     ).toBe("context_mismatch");
   });
 
-  it("refuses a grant signed for authentication or with a bad decision", async () => {
+  it("refuses a grant signed for assertionMethod, or with a bad payload (VTI-KEY-089)", async () => {
     const g = await grantDoc(alice, base);
-    const asAuth = await sign(OOB_TYPES.grant, alice, alice.auth, g.payload, {
-      proofPurpose: "authentication",
-    });
-    expect(await reasonOf(verifyOobGrant(asAuth, params))).toBe(
+    const asAssert = await sign(
+      OOB_TYPES.grant,
+      alice,
+      alice.assertion,
+      g.payload,
+      { proofPurpose: "assertionMethod" },
+    );
+    expect(await reasonOf(verifyOobGrant(asAssert, params))).toBe(
       "wrong_proof_purpose",
     );
-    const lie = await sign(OOB_TYPES.grant, alice, alice.auth, g.payload, {
-      proofPurpose: "assertionMethod",
+    // An assertionMethod key that claims `authentication` is not listed there.
+    const lie = await sign(OOB_TYPES.grant, alice, alice.assertion, g.payload, {
+      proofPurpose: "authentication",
     });
     expect(await reasonOf(verifyOobGrant(lie, params))).toBe("resolver_failed");
-    const bad = await sign(OOB_TYPES.grant, alice, alice.assertion, {
+    for (const payload of [
+      { ...g.payload, decision: "maybe" },
+      { ...g.payload, sessionEndsAt: "soon" },
+      { ...g.payload, sessionEndsAt: 1_900_000_000 },
+      { ...g.payload, notAfter: 1_900_000_000 },
+      { ...g.payload, aclScope: {} },
+    ]) {
+      const bad = await sign(OOB_TYPES.grant, alice, alice.auth, payload);
+      expect(await reasonOf(verifyOobGrant(bad, params))).toBe("malformed");
+    }
+    const enrol = await sign(OOB_TYPES.grant, alice, alice.auth, {
       ...g.payload,
-      decision: "maybe",
+      purpose: "deviceEnrol",
     });
-    expect(await reasonOf(verifyOobGrant(bad, params))).toBe("malformed");
-    const noAfter = await sign(OOB_TYPES.grant, alice, alice.assertion, {
-      ...g.payload,
-      notAfter: "soon",
-    });
-    expect(await reasonOf(verifyOobGrant(noAfter, params))).toBe("malformed");
+    expect(await reasonOf(verifyOobGrant(enrol, params))).toBe(
+      "context_mismatch",
+    );
+  });
+});
+
+describe("delegated signing", () => {
+  it("never delegates an approval task, whatever the scope names", () => {
+    for (const t of [
+      "https://trusttasks.org/spec/auth/oob/grant/0.5",
+      "https://trusttasks.org/spec/auth/step-up/approve-response/0.8",
+      "https://trusttasks.org/spec/task-consent/decision/0.3",
+      "https://trusttasks.org/spec/confirm/response/0.1",
+      "https://trusttasks.org/spec/acl/grant/0.3",
+    ]) {
+      expect(
+        isDelegatedTaskPermitted(t, ["auth", "task-consent", "confirm", "acl"]),
+      ).toBe(false);
+    }
+  });
+  it("permits a task under a scope family, matched on whole segments", () => {
+    const scope = ["vtc/directory"];
+    expect(
+      isDelegatedTaskPermitted(
+        "https://trusttasks.org/spec/vtc/directory/show/0.2",
+        scope,
+      ),
+    ).toBe(true);
+    expect(
+      isDelegatedTaskPermitted(
+        "https://trusttasks.org/spec/vtc/directory-admin/show/0.2",
+        scope,
+      ),
+    ).toBe(false);
+    expect(
+      isDelegatedTaskPermitted(
+        "https://trusttasks.org/spec/vtc/directory/show/0.2",
+        undefined,
+      ),
+    ).toBe(false);
+    expect(
+      isDelegatedTaskPermitted(
+        "https://evil.example/vtc/directory/x/0.1",
+        scope,
+      ),
+    ).toBe(false);
+  });
+  it("refuses an offer naming or covering an excluded family", () => {
+    expect(isExcludedFromDelegation("auth/oob")).toBe(true);
+    expect(isExcludedFromDelegation("confirm")).toBe(true);
+    expect(isExcludedFromDelegation("")).toBe(true);
+    expect(isExcludedFromDelegation("vtc/directory")).toBe(false);
+    expect(isExcludedFromDelegation("task")).toBe(false);
   });
 });
 

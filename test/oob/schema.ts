@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { OOB_TYPES, TRUST_TASK_NEXT_STEP_TYPE } from "../../src/index.js";
+
 type Schema = Record<string, unknown>;
 
 const ROOT = fileURLToPath(
@@ -85,6 +87,22 @@ function check(
     !s.enum.some((e) => JSON.stringify(e) === JSON.stringify(v))
   )
     err(`not in enum ${JSON.stringify(s.enum)}`);
+  const passes = (sub: unknown) => {
+    const e: string[] = [];
+    check(v, sub as Schema, file, root, at, e);
+    return e.length === 0;
+  };
+  if (Array.isArray(s.allOf))
+    for (const sub of s.allOf) check(v, sub as Schema, file, root, at, errs);
+  if (Array.isArray(s.anyOf) && !s.anyOf.some(passes))
+    err("matches no anyOf branch");
+  if (s.not && typeof s.not === "object" && passes(s.not))
+    err("matches a not schema");
+  if (s.if && typeof s.if === "object") {
+    const branch = passes(s.if) ? s.then : s.else;
+    if (branch && typeof branch === "object")
+      check(v, branch as Schema, file, root, at, errs);
+  }
   if (Array.isArray(s.oneOf)) {
     const n = s.oneOf.filter((sub) => {
       const e: string[] = [];
@@ -112,9 +130,13 @@ function check(
   }
   if (typeof v === "number" && typeof s.minimum === "number" && v < s.minimum)
     err(`below ${s.minimum}`);
+  if (typeof v === "number" && typeof s.maximum === "number" && v > s.maximum)
+    err(`above ${s.maximum}`);
   if (Array.isArray(v)) {
     if (typeof s.minItems === "number" && v.length < s.minItems)
       err(`fewer than ${s.minItems} items`);
+    if (typeof s.maxItems === "number" && v.length > s.maxItems)
+      err(`more than ${s.maxItems} items`);
     if (
       s.uniqueItems === true &&
       new Set(v.map((x) => JSON.stringify(x))).size !== v.length
@@ -175,8 +197,31 @@ function validate(v: unknown, file: string, ptr = ""): string[] {
   return errs;
 }
 
-const taskFile = (task: string) =>
-  join(ROOT, "auth/oob", task, "0.1/payload.schema.json");
+/** The schema of the version the SDK speaks (`OOB_TYPES`). */
+const taskFile = (task: string) => {
+  const type = OOB_TYPES[task as keyof typeof OOB_TYPES];
+  if (!type) throw new Error(`unknown task ${task}`);
+  const version = type.slice(type.lastIndexOf("/") + 1);
+  return join(ROOT, "auth/oob", task, version, "payload.schema.json");
+};
+
+/** Errors from validating a `trust-task-next-step/0.1` document. */
+export function validateNextStepDocument(doc: unknown): string[] {
+  const d = doc as { type?: unknown; payload?: unknown };
+  return [
+    ...(d.type === TRUST_TASK_NEXT_STEP_TYPE ? [] : ["/type: not a next step"]),
+    ...validate(doc, join(ROOT, "_framework/0.4/trust-task.schema.json")),
+    ...validate(
+      d.payload,
+      join(ROOT, "trust-task-next-step/0.1/payload.schema.json"),
+    ).map((e) => `payload${e}`),
+  ];
+}
+
+/** Errors from validating a `redeem/0.7` pending hint. */
+export function validatePendingHint(hint: unknown): string[] {
+  return validate(hint, taskFile("redeem"), "/$defs/PendingHint");
+}
 
 /** Errors from validating a full request document: envelope plus payload. */
 export function validateRequestDocument(task: string, doc: unknown): string[] {

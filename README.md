@@ -25,6 +25,15 @@ The design is `vtc-qr-login-design.md` (sections 7, 10 and 13) plus the
 implementation contract `sign-in-trigger-link-contract.md`; the link format
 is chapter 07a of the VTI spec (VTI-LNK-*).
 
+Task versions are those VTI Appendix J requires, and only those:
+`auth/oob/request/0.3`, `claim/0.4`, `identify/0.2`, `prove/0.6`,
+`respond/0.5`, `grant/0.5`, `redeem/0.7` and `cancel/0.1`. Every document in
+the exchange is signed for `authentication`: the service's step 1 and step 2
+by its `operational` key (VTI-KEY-087), and the member's grant by theirs
+(VTI-KEY-089). Earlier versions are refused with `unsupportedVersion`; they
+need `assertionMethod` proofs that an identity at key assurance level 2 or 3
+cannot make.
+
 ```
 https://link.trustoverip.org/t#_from=<service DID>&_id=<requestId>&_exp=<epoch s>&_type=/vti/flow/sign-in/0.1
 ```
@@ -55,7 +64,8 @@ const signIn = createSignIn({
       case "claimed":   /* "Approve on your phone. Your number is " + state.matchNumber, with Cancel */ break;
       case "confirm":   /* "Continue as " + state.displayName + "?"; state.ext carries a bearer service's tokens */ break;
       case "signedIn":  /* show who is signed in, with Sign out */ break;
-      case "declined": case "cancelled": case "expired": /* offer a new code */ break;
+      case "declined":  /* state.reason === "notAdministrator": the approving identity can't open this console */
+      case "cancelled": case "expired": /* offer a new code */ break;
       case "error":     /* state.code (e.g. "auth/oob:notAuthorized"), state.message */ break;
     }
   },
@@ -88,7 +98,10 @@ What `start()` does:
    `<a href>` with the same link (VTI-LNK-086), so a wallet on the same
    device can be opened by a tap or click.
 4. Long-polls `auth/oob/redeem`, one poll at a time, with a freshly signed
-   document each time. Every fetch has a timeout.
+   document each time. Every fetch has a timeout. "Not yet" arrives as a
+   `trust-task-next-step`; its hint is checked against the `PendingHint`
+   schema before the number is shown, and a next step naming any task but
+   `redeem` is refused.
 
 When the tab becomes hidden, the code is removed but polling continues: on a
 phone, tapping the code opens the wallet and hides the tab, and that sign-in
@@ -127,7 +140,10 @@ const service = new OobSignInService({
   origin: "https://members.example.org",     // the SignInPortal origin
   store: new MemoryOobRequestStore(),
   resolver: new DidKeyDocumentResolver(myDidResolver), // member DID documents, cached
-  responseSigner: serviceAssertionKey,       // { verificationMethod, sign(bytes) }
+  // Your operational key, listed under `authentication` in SERVICE_DID's
+  // document: it signs step 1 and step 2 for authentication (VTI-KEY-087).
+  // Never your assertionMethod / attestation key.
+  responseSigner: serviceOperationalKey,     // { verificationMethod, sign(bytes) }
   isActiveMember: (did) => acl.isActiveMember(did),
   displayName: (did) => directory.nameOf(did),
   // Only for a service without cookie sessions (e.g. DID hosting): tokens for
@@ -160,7 +176,8 @@ If you run your own state machine, use the verifiers directly. Each throws
 | --- | --- |
 | `verifyOobClaim(doc, { serviceDid })` | Ed25519 `did:key` issuer (`K_a`), proof, `recipient`, freshness, and `parentThreadId === payload.requestId` (VTI-LNK-054) |
 | `verifyOobIdentify(doc, { serviceDid, resolver, requestId, approverKey })` | proof against a key under **`authentication`** (contract C5), exact payload, request and lock |
-| `verifyOobGrant(doc, { serviceDid, resolver, requestId, identifiedDid, approverKey, sessionKey, origin, contextDigest })` | issuer is the identified DID, proof against **`assertionMethod`**, lock, browser key, origin and context digest |
+| `verifyOobGrant(doc, { serviceDid, resolver, requestId, identifiedDid, approverKey, sessionKey, origin, contextDigest, signingScope? })` | `grant/0.5` only; issuer is the identified DID, proof against **`authentication`** (VTI-KEY-089), `purpose: login`, lock, browser key, origin, context digest, and `signingScope` equal to step 2's offer |
+| `isDelegatedTaskPermitted(typeUri, signingScope)` | for documents the starter key signs under a grant's `signingScope`: in scope, and never an approval task or the `auth`, `acl`, `consent`, `task-consent` or `confirm` families (`grant/0.5` consumer item 6.1) |
 | `verifyDidKeyDocument(doc, type, { serviceDid })` | any document from `K_a` or `K_b` (`request`, `prove`, `respond`, `redeem`, `cancel`) |
 | `computeContextDigest(signedStep2)` | SHA-256 of the JCS form of the signed step 2 response, proof included |
 
@@ -170,14 +187,17 @@ your ACL **before** calling `verifyOobIdentify`, so a non-member costs no
 DID resolution.
 
 Wire details follow contract C9 and the `auth/oob/*` schemas:
-`claimDeadline`, `decisionDeadline` and `notAfter` are integer epoch seconds;
+`claimClosesAt`, `decisionClosesAt` and `sessionEndsAt` are RFC 3339
+date-times (the link's `_exp` stays integer epoch seconds);
 `contextDigest` is a `z` (or `u`) multibase sha2-256 multihash; `matchNumber`
-and `enteredNumber` are two-digit strings; starter and lock keys sign for
+and `enteredNumber` are two-digit strings; every document is signed for
 `authentication`. Refusals are `trust-task-error` documents with prefixed
 codes (`OOB_ERRORS`): `auth/oob:*` for the family, `auth/oob/<task>:*` for one
 task, and the framework's `malformedRequest` (also for a claim whose
-`parentThreadId` is missing or differs from `payload.requestId`). `respond`
-answers `{status: "approved" | "declined"}` and `cancel` `{status: "cancelled"}`.
+`parentThreadId` is missing or differs from `payload.requestId`) and
+`unsupportedVersion`. `respond` answers `{status: "approved" | "declined"}`,
+`cancel` `{status: "cancelled"}`, and `redeem` the session, `{state:
+"declined" | "cancelled"}`, or a `trust-task-next-step` to poll again.
 
 The tests validate every emitted document against copies of those schemas
 (`test/fixtures/trust-tasks`). The wire types are local for now (`// TODO: replace with generated

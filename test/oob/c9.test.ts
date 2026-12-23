@@ -32,7 +32,12 @@ import {
   setup,
   sign,
 } from "./helpers.js";
-import { validateRequestDocument, validateResponseDocument } from "./schema.js";
+import {
+  validateNextStepDocument,
+  validatePendingHint,
+  validateRequestDocument,
+  validateResponseDocument,
+} from "./schema.js";
 
 const RID = "Hk2pQ9xV4mT7rW1sZ8yN3A";
 
@@ -62,11 +67,11 @@ describe("schema validation of the whole exchange", () => {
     expect(validateRequestDocument("request", req)).toEqual([]);
     const opened = await svc.handle(req);
     expect(validateResponseDocument("request", opened.body)).toEqual([]);
-    const { requestId, claimDeadline } = opened.body.payload as {
+    const { requestId, claimClosesAt } = opened.body.payload as {
       requestId: string;
-      claimDeadline: number;
+      claimClosesAt: string;
     };
-    expect(Number.isInteger(claimDeadline)).toBe(true);
+    expect(Number.isFinite(Date.parse(claimClosesAt))).toBe(true);
 
     const claim = await sign(
       OOB_TYPES.claim,
@@ -78,15 +83,18 @@ describe("schema validation of the whole exchange", () => {
     expect(validateRequestDocument("claim", claim)).toEqual([]);
     const step1 = await svc.handle(claim);
     expect(validateResponseDocument("claim", step1.body)).toEqual([]);
+    expect(step1.body.proof?.proofPurpose).toBe("authentication");
 
     const pending = await svc.handle(await redeemDoc(kb, requestId));
-    expect(pending.body.payload).toMatchObject({
-      code: E.pending,
-      details: { state: "claimed" },
-    });
-    const matchNumber = (
-      pending.body.payload as { details: { matchNumber: string } }
-    ).details.matchNumber;
+    expect(validateNextStepDocument(pending.body)).toEqual([]);
+    const hint = (
+      pending.body.payload as {
+        expects: { hint: { state: string; matchNumber: string } }[];
+      }
+    ).expects[0]!.hint;
+    expect(validatePendingHint(hint)).toEqual([]);
+    expect(hint.state).toBe("claimed");
+    const matchNumber = hint.matchNumber;
     expect(matchNumber).toMatch(/^[0-9]{2}$/);
     expect(matchNumber).toBe((await store.get(requestId))!.matchNumber);
 
@@ -102,6 +110,7 @@ describe("schema validation of the whole exchange", () => {
     expect(validateRequestDocument("prove", prove)).toEqual([]);
     const step2 = await svc.handle(prove, { ip: "203.0.113.9" });
     expect(validateResponseDocument("prove", step2.body)).toEqual([]);
+    expect(step2.body.proof?.proofPurpose).toBe("authentication");
     expect(
       (step2.body.payload as { requester: { sameNetwork: unknown } }).requester
         .sameNetwork,
@@ -114,6 +123,7 @@ describe("schema validation of the whole exchange", () => {
       step2: step2.body,
     });
     expect(validateRequestDocument("grant", grant)).toEqual([]);
+    expect(grant.proof?.proofPurpose).toBe("authentication");
     expect(grant.payload.contextDigest).toMatch(/^zQm/);
     const respond = await sign(
       OOB_TYPES.respond,
@@ -137,10 +147,24 @@ describe("schema validation of the whole exchange", () => {
       ext: { "com.affinidi.did-hosting": { accessToken: "t" } },
     });
     expect(
-      Number.isInteger(
-        (redeemed.body.payload as { notAfter: number }).notAfter,
+      Number.isFinite(
+        Date.parse(
+          (redeemed.body.payload as { sessionEndsAt: string }).sessionEndsAt,
+        ),
       ),
     ).toBe(true);
+  });
+
+  it("declined and cancelled redeem answers match the schema", async () => {
+    const env = setup();
+    const kb = didKey();
+    const { requestId } = await env.svc.request(await requestDoc(kb));
+    await env.svc.cancel(
+      await sign(OOB_TYPES.cancel, kb, kb.signer, { requestId }),
+    );
+    const r = await env.svc.handle(await redeemDoc(kb, requestId));
+    expect(r.body.payload).toEqual({ state: "cancelled" });
+    expect(validateResponseDocument("redeem", r.body)).toEqual([]);
   });
 
   it("cancel and a declining respond answer with the schema's status values", async () => {
@@ -291,7 +315,7 @@ describe("C9 strictness", () => {
     }
   });
 
-  it("grant notAfter must be integer seconds; contextDigest must be multibase", async () => {
+  it("grant sessionEndsAt must be RFC 3339; contextDigest must be multibase", async () => {
     const alice = makeDid("did:webvh:QmAlice:alice.example.org");
     const resolver = new MapResolver();
     resolver.docs.set(alice.did, alice.document);
@@ -314,21 +338,18 @@ describe("C9 strictness", () => {
       approverKey: ka.did,
       step2,
     });
-    const rfc = await sign(OOB_TYPES.grant, alice, alice.assertion, {
-      ...g.payload,
-      notAfter: "2030-01-01T00:00:00Z",
-    });
-    expect(await reason(verifyOobGrant(rfc, params))).toBe("malformed");
-    const frac = await sign(OOB_TYPES.grant, alice, alice.assertion, {
-      ...g.payload,
-      notAfter: 1.5,
-    });
-    expect(await reason(verifyOobGrant(frac, params))).toBe("malformed");
+    for (const sessionEndsAt of [1_900_000_000, "2030-01-01", "tomorrow"]) {
+      const bad = await sign(OOB_TYPES.grant, alice, alice.auth, {
+        ...g.payload,
+        sessionEndsAt,
+      });
+      expect(await reason(verifyOobGrant(bad, params))).toBe("malformed");
+    }
     // The same digest written as hex is refused.
     const z = computeContextDigest(step2);
     const { base58 } = await import("@scure/base");
     const raw = base58.decode(z.slice(1)).slice(2);
-    const asHex = await sign(OOB_TYPES.grant, alice, alice.assertion, {
+    const asHex = await sign(OOB_TYPES.grant, alice, alice.auth, {
       ...g.payload,
       contextDigest: hex.encode(raw),
     });
@@ -421,18 +442,24 @@ describe("DID-document service helpers", () => {
 });
 
 describe("the schema check itself", () => {
-  it("rejects the shapes C9 forbids", () => {
+  it("rejects the shapes the schemas forbid", () => {
     const env = { id: "urn:uuid:1", type: OOB_TYPES.request + "#response" };
     expect(
       validateResponseDocument("request", {
         ...env,
-        payload: { requestId: RID, claimDeadline: "2030-01-01T00:00:00Z" },
+        payload: { requestId: RID, claimClosesAt: 1 },
       }),
     ).not.toEqual([]);
     expect(
       validateResponseDocument("request", {
         ...env,
         payload: { requestId: RID, claimDeadline: 1 },
+      }),
+    ).not.toEqual([]);
+    expect(
+      validateResponseDocument("request", {
+        ...env,
+        payload: { requestId: RID, claimClosesAt: "2030-01-01T00:00:00Z" },
       }),
     ).toEqual([]);
     expect(
@@ -453,22 +480,36 @@ describe("the schema check itself", () => {
     ).not.toEqual([]);
     const grant = {
       requestId: RID,
+      purpose: "login",
       decision: "approve",
       sessionKey: didKey().did,
       approverKey: didKey().did,
       origin: ORIGIN,
       contextDigest: "ab".repeat(32),
-      notAfter: 1,
+      sessionEndsAt: "2030-01-01T00:00:00Z",
     };
     expect(
       validateRequestDocument("grant", { ...env, payload: grant }),
     ).not.toEqual([]);
+    const good = { ...grant, contextDigest: computeContextDigest({}) };
+    expect(validateRequestDocument("grant", { ...env, payload: good })).toEqual(
+      [],
+    );
+    // login needs sessionEndsAt and refuses aclScope (the oneOf branches).
+    const { sessionEndsAt: _, ...noEnd } = good;
     expect(
-      validateRequestDocument("grant", {
+      validateRequestDocument("grant", { ...env, payload: noEnd }),
+    ).not.toEqual([]);
+    expect(
+      validateResponseDocument("redeem", {
         ...env,
-        payload: { ...grant, contextDigest: computeContextDigest({}) },
+        payload: { state: "declined", subject: "did:x:y" },
       }),
-    ).toEqual([]);
+    ).not.toEqual([]);
+    expect(validatePendingHint({ state: "approved" })).not.toEqual([]);
+    expect(
+      validatePendingHint({ state: "claimed", matchNumber: "7" }),
+    ).not.toEqual([]);
     expect(
       validateResponseDocument("prove", {
         ...env,

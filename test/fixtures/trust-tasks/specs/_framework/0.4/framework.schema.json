@@ -24,7 +24,11 @@
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]*(\\.[a-z0-9-]+)+$"
       },
-      "examples": [["org.openvtc.hidden-vetting"]]
+      "examples": [
+        [
+          "org.openvtc.hidden-vetting"
+        ]
+      ]
     },
     "DigestMultibase": {
       "title": "DigestMultibase",
@@ -32,7 +36,9 @@
       "type": "string",
       "minLength": 16,
       "pattern": "^(z[1-9A-HJ-NP-Za-km-z]+|u[A-Za-z0-9_-]+)$",
-      "examples": ["zQmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR"]
+      "examples": [
+        "zQmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR"
+      ]
     }
   }
 }
