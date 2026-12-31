@@ -22,6 +22,8 @@ export interface DidDocument {
   authentication?: (string | VerificationMethod)[];
   assertionMethod?: (string | VerificationMethod)[];
   service?: { id: string; type: string | string[]; serviceEndpoint: unknown }[];
+  /** `pq`: the signer makes a proof with each ML-DSA key it lists. */
+  cryptoPosture?: string;
 }
 
 export interface VerificationMethod {
@@ -38,6 +40,10 @@ export interface VerificationMethod {
  * documents: base design 7.4 relies on it so a proof is not a fresh fetch.
  */
 export interface DidDocumentResolver {
+  /**
+   * Return the document whole: without its `cryptoPosture` member, a missing
+   * ML-DSA proof is not noticed.
+   */
   resolveDidDocument(did: string): Promise<DidDocument>;
 }
 

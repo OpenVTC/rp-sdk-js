@@ -249,7 +249,7 @@ function requiredSuites(
   did: DidDocument,
   purpose: VerificationRelationship,
 ): string[] {
-  if ((did as { cryptoPosture?: unknown }).cryptoPosture !== "pq") return [];
+  if (did.cryptoPosture !== "pq") return [];
   const abs = (id: string) => (id.startsWith("#") ? did.id + id : id);
   const keys = (did[purpose] ?? []).map((entry) => {
     const vm: VerificationMethod | undefined =
