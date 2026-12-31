@@ -146,9 +146,9 @@ const service = new OobSignInService({
   responseSigner: serviceOperationalKey,     // { verificationMethod, sign(bytes) }
   isActiveMember: (did) => acl.isActiveMember(did),
   displayName: (did) => directory.nameOf(did),
-  // Only for a service without cookie sessions (e.g. DID hosting): tokens for
-  // the starter, under your own namespace, in the redeem response's ext.
-  // redeemExt: async (session) => ({ "com.example.service": { accessToken } }),
+  // Optional: more for the starter, under your own namespace, in the redeem
+  // response's ext. Never tokens: the session travels as cookies only.
+  // redeemExt: async (session) => ({ "com.example.service": { homePage } }),
 });
 
 app.post("/v1/trust-tasks", async (req, res) => {
