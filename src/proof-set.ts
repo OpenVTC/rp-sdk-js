@@ -11,8 +11,9 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { base58, base64urlnopad } from "@scure/base";
+import { base64urlnopad } from "@scure/base";
 
+import { base58Length, decodeBase58 } from "./base58.js";
 import { JcsLimitExceededError } from "./jcs.js";
 import { didKeyVerificationMethod } from "./oob/did-key.js";
 import {
@@ -259,13 +260,15 @@ export function checkSignature(
   }
   const size = suite.signatureBytes;
   const value = proof.proofValue.slice(1);
-  // Base58 takes at most 1.366 characters a byte, base64url fewer. Decoding
-  // base58 takes quadratic time, so nothing longer is decoded.
-  if (value.length > Math.ceil(size * 1.366))
+  // Base64url is shorter than base58.
+  if (value.length > base58Length(size))
     fail("proof_invalid", `signature must be ${size} bytes, got more`);
   let sig: Uint8Array;
   try {
-    sig = (suite.base === "z" ? base58 : base64urlnopad).decode(value);
+    sig =
+      suite.base === "z"
+        ? decodeBase58(value, size)
+        : base64urlnopad.decode(value);
   } catch {
     return fail("proof_invalid", "proofValue does not decode");
   }
@@ -372,12 +375,16 @@ function requiredSuites(
     .map(([name]) => name);
 }
 
+/** The longest multikey: two bytes for its type and an ML-DSA-87 key. */
+const MAX_MULTIKEY_BYTES = 2 + 2592;
+
 /** The bytes of a multikey, base58btc (`z`) or base64url (`u`). */
 function multikeyBytes(text: string | undefined): Uint8Array | undefined {
   if (text === undefined) return undefined;
-  // The longest key, ML-DSA-87's, is 2,592 bytes.
-  if (text.length > 4000) throw new Error("a multikey is too long");
+  if (text.length > 1 + base58Length(MAX_MULTIKEY_BYTES))
+    throw new Error("a multikey is too long");
   if (text.startsWith("u")) return base64urlnopad.decode(text.slice(1));
-  if (text.startsWith("z")) return base58.decode(text.slice(1));
+  if (text.startsWith("z"))
+    return decodeBase58(text.slice(1), MAX_MULTIKEY_BYTES);
   throw new Error("a multikey is neither base58btc nor base64url");
 }

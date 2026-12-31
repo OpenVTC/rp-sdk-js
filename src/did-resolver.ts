@@ -10,7 +10,7 @@
  * proxy in front of the OpenVTC trust-registry.
  */
 
-import { base58 } from "@scure/base";
+import { decodeBase58 } from "./base58.js";
 
 /**
  * Minimal DID resolver contract.
@@ -72,7 +72,7 @@ export class KeyResolver implements DidResolver {
     if (!id.startsWith("z")) {
       throw new Error(`did:key identifier must use base58btc (z-prefix)`);
     }
-    const decoded = base58.decode(id.slice(1));
+    const decoded = decodeBase58(id.slice(1), 34);
 
     // Multicodec varint: Ed25519 = 0xed 0x01.
     if (decoded.length < 2 || decoded[0] !== 0xed || decoded[1] !== 0x01) {

@@ -9,8 +9,9 @@
  * whole document and {@link resolveRelationshipKey} picks the key.
  */
 
-import { base58, base64urlnopad } from "@scure/base";
+import { base64urlnopad } from "@scure/base";
 
+import { decodeBase58 } from "../base58.js";
 import { didKeyVerificationMethod, ed25519KeyFromDidKey } from "./did-key.js";
 
 export type VerificationRelationship = "authentication" | "assertionMethod";
@@ -140,10 +141,7 @@ export function ed25519KeyOf(vm: VerificationMethod): Uint8Array {
     if (!vm.publicKeyMultibase.startsWith("z")) {
       throw new Error("publicKeyMultibase must be base58btc");
     }
-    // An Ed25519 multikey has 48 characters.
-    if (vm.publicKeyMultibase.length > 60)
-      throw new Error("publicKeyMultibase is too long for an Ed25519 key");
-    const bytes = base58.decode(vm.publicKeyMultibase.slice(1));
+    const bytes = decodeBase58(vm.publicKeyMultibase.slice(1), 34);
     if (bytes.length === 34 && bytes[0] === 0xed && bytes[1] === 0x01) {
       return bytes.slice(2);
     }
