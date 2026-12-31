@@ -233,7 +233,7 @@ for (const suite of SUITES) {
       expect(await read(ed)).toBe("ok");
     });
 
-    it("reads each listed key once, up to 32 keys", async () => {
+    it("reads each listed key once, up to 64 keys", async () => {
       const listed = (assertionMethod: string[]) => ({
         ...didDocument,
         cryptoPosture: "pq",
@@ -245,8 +245,8 @@ for (const suite of SUITES) {
       expect(performance.now() - start).toBeLessThan(2000);
       const others = (n: number) =>
         Array.from({ length: n }, (_, i) => `${ED}-${i}`);
-      expect(await read([ed, pq], listed([ED, PQ, ...others(30)]))).toBe("ok");
-      expect(await read([ed, pq], listed([ED, PQ, ...others(31)]))).toBe(
+      expect(await read([ed, pq], listed([ED, PQ, ...others(62)]))).toBe("ok");
+      expect(await read([ed, pq], listed([ED, PQ, ...others(63)]))).toBe(
         "resolver_failed",
       );
     });

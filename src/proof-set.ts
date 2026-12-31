@@ -339,7 +339,7 @@ const hasCodec = (key: Uint8Array, [a, b]: Suite["codec"]): boolean =>
   key[0] === a && key[1] === b;
 
 /** The most keys read from one relationship of a DID document. */
-const MAX_LISTED_KEYS = 32;
+const MAX_LISTED_KEYS = 64;
 
 /**
  * The suites a signer that declares the `pq` posture must sign with. A key
