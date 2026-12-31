@@ -40,9 +40,11 @@ describe("jcsCanonicalize input bounds", () => {
   it("rejects a ~10 KB deeply nested input with a typed error, not a RangeError", () => {
     // 5000 levels is ~10 KB of JSON. Before the depth bound this threw
     // `RangeError: Maximum call stack size exceeded` from inside the recursive
-    // encoder — an untyped crash of the RP's verify call.
-    const deep = nestArrays(5000);
-    expect(JSON.stringify(deep).length).toBeGreaterThan(10_000);
+    // encoder — an untyped crash of the RP's verify call. The length is
+    // computed: `JSON.stringify` recurses too, and can overflow by itself.
+    const levels = 5000;
+    const deep = nestArrays(levels);
+    expect(2 * levels + 1).toBeGreaterThan(10_000);
 
     let thrown: unknown;
     try {
