@@ -49,6 +49,10 @@
   - A `deviceEnrol` request (`request/0.3`) is refused with
     `purposeUnsupported`.
 
+- **Node 20.19 or later is required.** `package.json` said Node 18, but
+  `@noble/curves` and `@noble/hashes` need 20.19 in every version this SDK
+  accepts.
+
 ### Documentation
 
 - **README: resolving untrusted DIDs safely (VTI-LNK-061).** The DIDs handed
