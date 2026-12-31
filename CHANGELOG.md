@@ -11,7 +11,7 @@
 - **The signer is compared before its DID is resolved** in
   `verifyConfirmResponse`. A response by another subject is now
   `subject_mismatch` whether or not its proof verifies.
-- **A proof made more than a minute in the future, or past its `expires`, is
+- **A proof made more than a minute in the future, or at or past its `expires`, is
   refused** (`proof_invalid`). A test with a fixed `now` must sign with a
   `created` no later than that.
 - **`verifyConfirmResponse` and `verifyDataIntegrityProof` take a

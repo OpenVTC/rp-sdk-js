@@ -165,10 +165,13 @@ for (const r of READERS) {
       expect(await reason(p(0, { created: "2026-12-31T10:01:00Z" }))).toBe(
         "ok",
       );
-      expect(await reason(p(0, { expires: CREATED }))).toBe("ok");
+      expect(await reason(p(0, { expires: "2026-12-31T10:00:01Z" }))).toBe(
+        "ok",
+      );
       for (const over of [
         { created: "2026-12-31T10:01:01Z" },
         { created: "2026-12-31T10:00:00" },
+        { expires: CREATED },
         { expires: "2026-12-31T09:59:59Z" },
         { expires: "never" },
       ])

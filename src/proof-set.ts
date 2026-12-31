@@ -149,7 +149,10 @@ export function readProofs(
   return { signer: signer!, proofs };
 }
 
-/** Each time may be absent; one that is not RFC 3339 with an offset refuses. */
+/**
+ * Each time may be absent; one that is not RFC 3339 with an offset refuses.
+ * A proof has expired at `expires` itself.
+ */
 function checkTimes(
   proof: Record<string, unknown>,
   now: number,
@@ -162,7 +165,7 @@ function checkTimes(
   ) {
     fail("proof_invalid", "the proof was made in the future");
   }
-  if (expires !== undefined && !(parseRfc3339(expires as string) >= now))
+  if (expires !== undefined && !(parseRfc3339(expires as string) > now))
     fail("proof_invalid", "the proof has expired");
 }
 
