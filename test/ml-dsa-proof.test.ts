@@ -233,22 +233,21 @@ for (const suite of SUITES) {
       expect(await read(ed)).toBe("ok");
     });
 
-    it("reads each listed key once, up to 64 keys", async () => {
-      const listed = (assertionMethod: string[]) => ({
-        ...didDocument,
-        cryptoPosture: "pq",
-        assertionMethod,
-      });
-      const start = performance.now();
-      const repeated = [ED, ...Array<string>(100_000).fill(PQ)];
-      expect(await read([ed, pq], listed(repeated))).toBe("ok");
-      expect(performance.now() - start).toBeLessThan(2000);
+    it("reads up to 64 entries of a list, repeated ones included", async () => {
       const others = (n: number) =>
         Array.from({ length: n }, (_, i) => `${ED}-${i}`);
-      expect(await read([ed, pq], listed([ED, PQ, ...others(62)]))).toBe("ok");
-      expect(await read([ed, pq], listed([ED, PQ, ...others(63)]))).toBe(
-        "resolver_failed",
-      );
+      const listed = (...more: string[]) => ({
+        ...didDocument,
+        cryptoPosture: "pq",
+        assertionMethod: [ED, PQ, ...more],
+      });
+      for (const more of [others(63), Array<string>(63).fill(ED)]) {
+        expect(await read([ed, pq], listed(...more.slice(1)))).toBe("ok");
+        expect(await read([ed, pq], listed(...more))).toBe("resolver_failed");
+      }
+      const long = Array<string>(8).fill(PQ);
+      expect(await read([ed, pq], listed(...long.slice(1)))).toBe("ok");
+      expect(await read([ed, pq], listed(...long))).toBe("resolver_failed");
     });
 
     it("reads up to 8 long keys of a list", async () => {

@@ -338,7 +338,7 @@ function keyOf(vm: VerificationMethod, cryptosuite: string): Uint8Array {
 const hasCodec = (key: Uint8Array, [a, b]: Suite["codec"]): boolean =>
   key[0] === a && key[1] === b;
 
-/** The most keys read from one relationship of a DID document. */
+/** The most entries of one relationship of a DID document. One listed twice counts twice. */
 const MAX_LISTED_KEYS = 64;
 /** The most of them that may be long, as post-quantum keys are. */
 const MAX_LONG_KEYS = 8;
@@ -346,8 +346,7 @@ const MAX_LONG_KEYS = 8;
 const LONG_KEY_CHARS = 200;
 
 /**
- * The suites a signer that declares the `pq` posture must sign with. A key
- * that is listed more than once is read once.
+ * The suites a signer that declares the `pq` posture must sign with.
  *
  * @throws Error for too many keys or long keys, before any is decoded, or an ML-DSA key listed as a JWK, which
  * this SDK cannot read
@@ -358,16 +357,12 @@ function requiredSuites(
 ): string[] {
   if (did.cryptoPosture !== "pq") return [];
   const abs = (id: string) => (id.startsWith("#") ? did.id + id : id);
-  const listed = new Set(
-    (did[purpose] ?? []).map((entry) =>
-      typeof entry === "string" ? abs(entry) : entry,
-    ),
-  );
-  if (listed.size > MAX_LISTED_KEYS)
+  const listed = did[purpose] ?? [];
+  if (listed.length > MAX_LISTED_KEYS)
     throw new Error(`${did.id} lists more than ${MAX_LISTED_KEYS} keys`);
-  const methods = [...listed].map((entry): VerificationMethod | undefined =>
+  const methods = listed.map((entry): VerificationMethod | undefined =>
     typeof entry === "string"
-      ? (did.verificationMethod ?? []).find((m) => abs(m.id) === entry)
+      ? (did.verificationMethod ?? []).find((m) => abs(m.id) === abs(entry))
       : entry,
   );
   const long = methods.filter(
