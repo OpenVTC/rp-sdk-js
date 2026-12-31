@@ -9,18 +9,21 @@
  */
 
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { base58, base64urlnopad } from "@scure/base";
 
 import { JcsLimitExceededError } from "./jcs.js";
 import { didKeyVerificationMethod } from "./oob/did-key.js";
 import {
-  resolveRelationshipKey,
+  ed25519KeyOf,
+  relationshipMethod,
   type DidDocument,
   type DidDocumentResolver,
   type VerificationMethod,
   type VerificationRelationship,
 } from "./oob/did-document.js";
-import { eddsaJcsHashInput } from "./proof.js";
+import { jcsHashInput } from "./proof.js";
 import { parseRfc3339 } from "./oob/types.js";
 
 export type ProofFailure =
@@ -62,22 +65,74 @@ const ED25519 = "eddsa-jcs-2022";
 /** Most proofs read on one document. */
 const MAX_PROOFS = 8;
 
-/** The multicodec prefix of each suite's key. */
-const KEY_CODECS: ReadonlyMap<string, readonly [number, number]> = new Map([
-  [ED25519, [0xed, 0x01]],
-  ["mldsa44-jcs-2024", [0x90, 0x24]],
-  ["mldsa65-jcs-2024", [0x91, 0x24]],
-  ["mldsa87-jcs-2024", [0x92, 0x24]],
-]);
+/** How a proof of one cryptosuite is written and checked. */
+interface Suite {
+  /** The multicodec prefix of its key. */
+  codec: readonly [number, number];
+  keyBytes: number;
+  /** The multibase of `proofValue`: base58btc (`z`) or base64url (`u`). */
+  base: "z" | "u";
+  digest: (data: Uint8Array) => Uint8Array;
+  signatureBytes: number;
+  verify: (sig: Uint8Array, input: Uint8Array, key: Uint8Array) => boolean;
+}
 
 /** The suites this SDK verifies. */
-const VERIFIED_SUITES: ReadonlySet<string> = new Set([ED25519]);
+const SUITES: ReadonlyMap<string, Suite> = new Map<string, Suite>([
+  [
+    ED25519,
+    {
+      codec: [0xed, 0x01],
+      keyBytes: 32,
+      base: "z",
+      digest: sha256,
+      signatureBytes: 64,
+      verify: (sig, input, key) => ed25519.verify(sig, input, key),
+    },
+  ],
+  [
+    "mldsa44-jcs-2024",
+    {
+      codec: [0x90, 0x24],
+      keyBytes: 1312,
+      base: "u",
+      digest: sha256,
+      signatureBytes: 2420,
+      verify: (sig, input, key) => ml_dsa44.verify(sig, input, key),
+    },
+  ],
+  [
+    "mldsa65-jcs-2024",
+    {
+      codec: [0x91, 0x24],
+      keyBytes: 1952,
+      base: "u",
+      digest: sha384,
+      signatureBytes: 3309,
+      verify: (sig, input, key) => ml_dsa65.verify(sig, input, key),
+    },
+  ],
+  [
+    "mldsa87-jcs-2024",
+    {
+      codec: [0x92, 0x24],
+      keyBytes: 2592,
+      base: "z",
+      digest: sha512,
+      signatureBytes: 4627,
+      verify: (sig, input, key) => ml_dsa87.verify(sig, input, key),
+    },
+  ],
+]);
 
 /**
  * The proofs of `document`, after every check that needs no key. All of them
  * must be of a suite this SDK verifies, for one of `purposes` and by one
  * signer, `signer` where given; none may have been made in the future or have
  * expired; and one must be an Ed25519 proof.
+ *
+ * With `ed25519Only`, for a caller that has the signer's Ed25519 key and no
+ * DID document, a proof of any other suite is one it cannot verify.
  */
 export function readProofs(
   document: { proof?: unknown },
@@ -86,6 +141,7 @@ export function readProofs(
     signer?: string;
     now: number;
     clockSkewSecs?: number;
+    ed25519Only?: boolean;
   },
 ): { signer: string; proofs: ReadProof[] } {
   const raw = document.proof;
@@ -100,12 +156,13 @@ export function readProofs(
     if (!member || typeof member !== "object" || Array.isArray(member))
       fail("proof_invalid", "a member of the proof set is not a proof");
     const p = member as Record<string, unknown>;
+    const suite = SUITES.get(p.cryptosuite as string);
     if (
       p.type !== "DataIntegrityProof" ||
-      typeof p.cryptosuite !== "string" ||
-      !VERIFIED_SUITES.has(p.cryptosuite)
+      !suite ||
+      (expected.ed25519Only && p.cryptosuite !== ED25519)
     ) {
-      fail("unsupported_suite", `${p.type}/${p.cryptosuite}`);
+      return fail("unsupported_suite", `${p.type}/${p.cryptosuite}`);
     }
     if (p.previousProof !== undefined)
       fail("proof_invalid", "a proof chain is not supported");
@@ -139,8 +196,16 @@ export function readProofs(
         `verificationMethod ${vm} is not the did:key's key`,
       );
     }
-    if (typeof p.proofValue !== "string" || !p.proofValue.startsWith("z"))
-      fail("proof_invalid", "proofValue must be multibase base58btc ('z')");
+    if (
+      typeof p.proofValue !== "string" ||
+      !p.proofValue.startsWith(suite.base)
+    ) {
+      const name = suite.base === "z" ? "base58btc" : "base64url";
+      fail(
+        "proof_invalid",
+        `proofValue must be multibase ${name} ('${suite.base}')`,
+      );
+    }
     checkTimes(p, expected.now, expected.clockSkewSecs ?? 60);
   }
   const proofs = members as ReadProof[];
@@ -169,37 +234,45 @@ function checkTimes(
     fail("proof_invalid", "the proof has expired");
 }
 
-/** Check the Ed25519 signature of `proof` over `document` with `publicKey`. */
-export function checkEd25519(
+/**
+ * Check the signature of `proof` over `document` with `publicKey`, a raw key
+ * of the type the proof's suite signs with.
+ */
+export function checkSignature(
   document: object,
   proof: ReadProof,
   publicKey: Uint8Array,
 ): void {
+  const suite = SUITES.get(proof.cryptosuite);
+  if (!suite) return fail("unsupported_suite", proof.cryptosuite);
   let input: Uint8Array;
   try {
-    input = eddsaJcsHashInput(
+    input = jcsHashInput(
       document as Record<string, unknown>,
       proof as unknown as Record<string, unknown>,
+      suite.digest,
     );
   } catch (e) {
     if (e instanceof JcsLimitExceededError)
       return fail("document_too_complex", e.message);
     throw e;
   }
-  // 64 bytes take at most 88 base58 characters. Decoding takes quadratic time.
+  const size = suite.signatureBytes;
   const value = proof.proofValue.slice(1);
-  if (value.length > 88)
-    fail("proof_invalid", "signature must be 64 bytes, got more");
+  // Base58 takes at most 1.366 characters a byte, base64url fewer. Decoding
+  // base58 takes quadratic time, so nothing longer is decoded.
+  if (value.length > Math.ceil(size * 1.366))
+    fail("proof_invalid", `signature must be ${size} bytes, got more`);
   let sig: Uint8Array;
   try {
-    sig = base58.decode(value);
+    sig = (suite.base === "z" ? base58 : base64urlnopad).decode(value);
   } catch {
-    return fail("proof_invalid", "bad base58btc proofValue");
+    return fail("proof_invalid", "proofValue does not decode");
   }
-  if (sig.length !== 64)
-    fail("proof_invalid", `signature must be 64 bytes, got ${sig.length}`);
-  if (!ed25519.verify(sig, input, publicKey))
-    fail("proof_invalid", "Ed25519 signature verification failed");
+  if (sig.length !== size)
+    fail("proof_invalid", `signature must be ${size} bytes, got ${sig.length}`);
+  if (!suite.verify(sig, input, publicKey))
+    fail("proof_invalid", `${proof.cryptosuite} signature verification failed`);
 }
 
 /**
@@ -222,16 +295,9 @@ export async function verifyProofs(
   const keys: Uint8Array[] = [];
   try {
     const did = await resolver.resolveDidDocument(signer);
-    const same = { resolveDidDocument: async () => did };
     for (const p of proofs) {
-      keys.push(
-        await resolveRelationshipKey(
-          same,
-          signer,
-          p.verificationMethod,
-          purpose,
-        ),
-      );
+      const vm = relationshipMethod(did, signer, p.verificationMethod, purpose);
+      keys.push(keyOf(vm, p.cryptosuite));
     }
     for (const suite of requiredSuites(did, purpose)) {
       if (!suites.has(suite))
@@ -241,8 +307,26 @@ export async function verifyProofs(
     if (e instanceof ProofSetError) throw e;
     fail("resolver_failed", e instanceof Error ? e.message : String(e));
   }
-  proofs.forEach((p, i) => checkEd25519(document, p, keys[i]!));
+  proofs.forEach((p, i) => checkSignature(document, p, keys[i]!));
 }
+
+/** The raw key of `vm`, which must be of the type `cryptosuite` signs with. */
+function keyOf(vm: VerificationMethod, cryptosuite: string): Uint8Array {
+  if (cryptosuite === ED25519) return ed25519KeyOf(vm);
+  const key = multikeyBytes(vm.publicKeyMultibase);
+  const suite = SUITES.get(cryptosuite);
+  if (
+    !key ||
+    !suite ||
+    !hasCodec(key, suite.codec) ||
+    key.length !== 2 + suite.keyBytes
+  )
+    throw new Error(`${vm.id} is not a key for ${cryptosuite}`);
+  return key.slice(2);
+}
+
+const hasCodec = (key: Uint8Array, [a, b]: Suite["codec"]): boolean =>
+  key[0] === a && key[1] === b;
 
 /** The suites a signer that declares the `pq` posture must sign with. */
 function requiredSuites(
@@ -258,9 +342,9 @@ function requiredSuites(
         : entry;
     return multikeyBytes(vm?.publicKeyMultibase);
   });
-  return [...KEY_CODECS]
-    .filter(([, [a, b]]) => keys.some((k) => k?.[0] === a && k[1] === b))
-    .map(([suite]) => suite);
+  return [...SUITES]
+    .filter(([, { codec }]) => keys.some((k) => k && hasCodec(k, codec)))
+    .map(([name]) => name);
 }
 
 /** The bytes of a multikey, base58btc (`z`) or base64url (`u`). */

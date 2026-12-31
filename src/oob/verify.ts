@@ -15,7 +15,7 @@ import { base58, base64urlnopad, hex } from "@scure/base";
 import { jcsCanonicalize } from "../jcs.js";
 import {
   ProofSetError,
-  checkEd25519,
+  checkSignature,
   readProofs,
   verifyProofs,
   type ReadProof,
@@ -151,6 +151,7 @@ function proofsOf(
   doc: OobDocument<unknown>,
   purpose: VerificationRelationship,
   common: OobVerifyCommon,
+  ed25519Only = false,
 ): { signer: string; proofs: ReadProof[] } {
   return readProofs(doc, {
     purposes: [purpose],
@@ -159,6 +160,7 @@ function proofsOf(
     ...(common.clockSkewSecs !== undefined
       ? { clockSkewSecs: common.clockSkewSecs }
       : {}),
+    ed25519Only,
   });
 }
 
@@ -183,8 +185,8 @@ export function verifyDidKeyDocument<P>(
   // CONVENTIONS.md section 5 rule 4: starter and lock keys sign with
   // `authentication`.
   try {
-    for (const proof of proofsOf(doc, "authentication", common).proofs)
-      checkEd25519(doc, proof, key!);
+    for (const proof of proofsOf(doc, "authentication", common, true).proofs)
+      checkSignature(doc, proof, key!);
   } catch (e) {
     asOobError(e);
   }

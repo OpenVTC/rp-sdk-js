@@ -50,6 +50,11 @@ describe("entry point isolation", () => {
     expect(importGraph("browser.ts").bare.has("qrcode-generator")).toBe(true);
   });
 
+  it("the browser entry loads no ML-DSA code", () => {
+    const { bare } = importGraph("browser.ts");
+    expect([...bare].filter((s) => s.includes("post-quantum"))).toEqual([]);
+  });
+
   it("main-entry QR rendering needs an explicit encoder", () => {
     const link = "https://link.trustoverip.org/t#_id=x";
     const encoder = () => ({ size: 1, isDark: () => true });

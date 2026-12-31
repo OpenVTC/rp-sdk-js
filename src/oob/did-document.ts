@@ -93,6 +93,23 @@ export async function resolveRelationshipKey(
   relationship: VerificationRelationship,
 ): Promise<Uint8Array> {
   const doc = await resolver.resolveDidDocument(did);
+  return ed25519KeyOf(
+    relationshipMethod(doc, did, verificationMethodId, relationship),
+  );
+}
+
+/**
+ * The verification method `verificationMethodId` of `did`, provided `doc` is
+ * that DID's document and lists it under `relationship`.
+ *
+ * @throws Error naming what was missing
+ */
+export function relationshipMethod(
+  doc: DidDocument,
+  did: string,
+  verificationMethodId: string,
+  relationship: VerificationRelationship,
+): VerificationMethod {
   if (doc.id !== did) {
     throw new Error(`resolved document id ${doc.id} != ${did}`);
   }
@@ -114,10 +131,11 @@ export async function resolveRelationshipKey(
       ? (doc.verificationMethod ?? []).find((m) => abs(m.id) === target)
       : listed;
   if (!vm) throw new Error(`${target} has no verificationMethod entry`);
-  return ed25519KeyOf(vm);
+  return vm;
 }
 
-function ed25519KeyOf(vm: VerificationMethod): Uint8Array {
+/** The raw Ed25519 key of a verification method. Throws for any other key. */
+export function ed25519KeyOf(vm: VerificationMethod): Uint8Array {
   if (vm.publicKeyMultibase) {
     if (!vm.publicKeyMultibase.startsWith("z")) {
       throw new Error("publicKeyMultibase must be base58btc");

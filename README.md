@@ -353,7 +353,11 @@ class MultiMethodResolver implements DidResolver {
 `DidDocumentResolver` (`resolveDidDocument(did)`), and it is the better
 choice: a `DidResolver` answers one key, so the SDK cannot check that the key
 is listed for the proof's purpose, nor hold a signer that declares the `pq`
-posture to its ML-DSA proof.
+posture to its ML-DSA proof. A proof by an ML-DSA key (`mldsa44-jcs-2024`,
+`mldsa65-jcs-2024` or `mldsa87-jcs-2024`) needs a `DidDocumentResolver`:
+with a `DidResolver` it is refused as `unsupported_suite`. A resolver must
+return the DID document whole: without its `cryptoPosture` member, the `pq`
+rule does not apply.
 
 #### Resolving untrusted DIDs safely (VTI-LNK-061)
 

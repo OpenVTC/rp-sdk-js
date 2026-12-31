@@ -8,6 +8,11 @@
   `verifyConfirmResponse`, `verifyDataIntegrityProof` and every `verifyOob*`
   function. Every proof must verify, be of a suite the SDK knows, and be by
   the one expected signer; one that is not refuses the document.
+- **ML-DSA proofs are verified** (`mldsa44-jcs-2024`, `mldsa65-jcs-2024`,
+  `mldsa87-jcs-2024`) beside the Ed25519 proof, which stays required. They
+  need a `DidDocumentResolver`; with a `DidResolver`, which answers one
+  Ed25519 key, such a proof is `unsupported_suite`. New dependency:
+  `@noble/post-quantum`, pinned to 0.7.1.
 - **The signer is compared before its DID is resolved** in
   `verifyConfirmResponse`. A response by another subject is now
   `subject_mismatch` whether or not its proof verifies.

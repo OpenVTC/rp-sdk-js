@@ -24,7 +24,7 @@ import type { DidDocumentResolver } from "./oob/did-document.js";
 import { eddsaJcsHashInput } from "./proof.js";
 import {
   ProofSetError,
-  checkEd25519,
+  checkSignature,
   readProofs,
   verifyProofs,
 } from "./proof-set.js";
@@ -314,6 +314,7 @@ export async function verifyDataIntegrityProof(
       ...(expectedProofPurpose ? { purposes: [expectedProofPurpose] } : {}),
       ...(expected.signer !== undefined ? { signer: expected.signer } : {}),
       now: (expected.now ?? new Date()).getTime(),
+      ed25519Only: !("resolveDidDocument" in resolver),
     });
     if ("resolveDidDocument" in resolver) {
       await verifyProofs(document, read, resolver);
@@ -328,7 +329,7 @@ export async function verifyDataIntegrityProof(
         `could not resolve ${read.signer}: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-    for (const proof of read.proofs) checkEd25519(document, proof, publicKey);
+    for (const proof of read.proofs) checkSignature(document, proof, publicKey);
     return read.signer;
   } catch (e) {
     if (!(e instanceof ProofSetError)) throw e;
