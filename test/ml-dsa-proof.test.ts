@@ -251,6 +251,23 @@ for (const suite of SUITES) {
       );
     });
 
+    it("reads up to 8 long keys of a list", async () => {
+      const listed = (n: number, characters: number) => {
+        const more = Array.from({ length: n }, (_, i) =>
+          method(`${ED}-${i}`, "u".padEnd(characters, "A")),
+        );
+        return {
+          ...didDocument,
+          cryptoPosture: "pq",
+          verificationMethod: [...didDocument.verificationMethod, ...more],
+          assertionMethod: [ED, PQ, ...more.map((m) => m.id)],
+        };
+      };
+      expect(await read([ed, pq], listed(7, 201))).toBe("ok");
+      expect(await read([ed, pq], listed(8, 201))).toBe("resolver_failed");
+      expect(await read([ed, pq], listed(62, 199))).toBe("ok");
+    });
+
     it("refuses a signer that declares pq and lists an ML-DSA key as JWK", async () => {
       const { publicKeyMultibase: _, ...rest } = method(PQ, "");
       const document = {

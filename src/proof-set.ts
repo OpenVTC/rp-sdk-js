@@ -340,12 +340,16 @@ const hasCodec = (key: Uint8Array, [a, b]: Suite["codec"]): boolean =>
 
 /** The most keys read from one relationship of a DID document. */
 const MAX_LISTED_KEYS = 64;
+/** The most of them that may be long, as post-quantum keys are. */
+const MAX_LONG_KEYS = 8;
+/** A multikey of more characters is long. An Ed25519 or P-256 key has about 50. */
+const LONG_KEY_CHARS = 200;
 
 /**
  * The suites a signer that declares the `pq` posture must sign with. A key
  * that is listed more than once is read once.
  *
- * @throws Error for too many keys, or an ML-DSA key listed as a JWK, which
+ * @throws Error for too many keys or long keys, before any is decoded, or an ML-DSA key listed as a JWK, which
  * this SDK cannot read
  */
 function requiredSuites(
@@ -361,11 +365,19 @@ function requiredSuites(
   );
   if (listed.size > MAX_LISTED_KEYS)
     throw new Error(`${did.id} lists more than ${MAX_LISTED_KEYS} keys`);
-  const keys = [...listed].map((entry) => {
-    const vm: VerificationMethod | undefined =
-      typeof entry === "string"
-        ? (did.verificationMethod ?? []).find((m) => abs(m.id) === entry)
-        : entry;
+  const methods = [...listed].map((entry): VerificationMethod | undefined =>
+    typeof entry === "string"
+      ? (did.verificationMethod ?? []).find((m) => abs(m.id) === entry)
+      : entry,
+  );
+  const long = methods.filter(
+    (vm) => (vm?.publicKeyMultibase?.length ?? 0) > LONG_KEY_CHARS,
+  );
+  if (long.length > MAX_LONG_KEYS)
+    throw new Error(
+      `${did.id} lists more than ${MAX_LONG_KEYS} keys of over ${LONG_KEY_CHARS} characters`,
+    );
+  const keys = methods.map((vm) => {
     if (vm?.publicKeyJwk?.kty === "AKP")
       throw new Error(`${vm.id} is an ML-DSA key without publicKeyMultibase`);
     return multikeyBytes(vm?.publicKeyMultibase);
