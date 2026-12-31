@@ -291,23 +291,30 @@ export async function verifyProofs(
   const purpose = proofs[0]!.proofPurpose as VerificationRelationship;
   if (purpose !== "authentication" && purpose !== "assertionMethod")
     fail("wrong_proof_purpose", `${String(purpose)} signs no document`);
-  const suites = new Set(proofs.map((p) => p.cryptosuite));
+  let did: DidDocument;
   const keys: Uint8Array[] = [];
   try {
-    const did = await resolver.resolveDidDocument(signer);
+    did = await resolver.resolveDidDocument(signer);
     for (const p of proofs) {
       const vm = relationshipMethod(did, signer, p.verificationMethod, purpose);
       keys.push(keyOf(vm, p.cryptosuite));
     }
-    for (const suite of requiredSuites(did, purpose)) {
-      if (!suites.has(suite))
-        fail("proof_invalid", `the signer's ${suite} proof is missing`);
-    }
   } catch (e) {
-    if (e instanceof ProofSetError) throw e;
-    fail("resolver_failed", e instanceof Error ? e.message : String(e));
+    return fail("resolver_failed", e instanceof Error ? e.message : String(e));
   }
   proofs.forEach((p, i) => checkSignature(document, p, keys[i]!));
+
+  let required: string[];
+  try {
+    required = requiredSuites(did, purpose);
+  } catch (e) {
+    return fail("resolver_failed", e instanceof Error ? e.message : String(e));
+  }
+  const suites = new Set(proofs.map((p) => p.cryptosuite));
+  for (const suite of required) {
+    if (!suites.has(suite))
+      fail("proof_invalid", `the signer's ${suite} proof is missing`);
+  }
 }
 
 /** The raw key of `vm`, which must be of the type `cryptosuite` signs with. */
@@ -328,18 +335,36 @@ function keyOf(vm: VerificationMethod, cryptosuite: string): Uint8Array {
 const hasCodec = (key: Uint8Array, [a, b]: Suite["codec"]): boolean =>
   key[0] === a && key[1] === b;
 
-/** The suites a signer that declares the `pq` posture must sign with. */
+/** The most keys read from one relationship of a DID document. */
+const MAX_LISTED_KEYS = 32;
+
+/**
+ * The suites a signer that declares the `pq` posture must sign with. A key
+ * that is listed more than once is read once.
+ *
+ * @throws Error for too many keys, or an ML-DSA key listed as a JWK, which
+ * this SDK cannot read
+ */
 function requiredSuites(
   did: DidDocument,
   purpose: VerificationRelationship,
 ): string[] {
   if (did.cryptoPosture !== "pq") return [];
   const abs = (id: string) => (id.startsWith("#") ? did.id + id : id);
-  const keys = (did[purpose] ?? []).map((entry) => {
+  const listed = new Set(
+    (did[purpose] ?? []).map((entry) =>
+      typeof entry === "string" ? abs(entry) : entry,
+    ),
+  );
+  if (listed.size > MAX_LISTED_KEYS)
+    throw new Error(`${did.id} lists more than ${MAX_LISTED_KEYS} keys`);
+  const keys = [...listed].map((entry) => {
     const vm: VerificationMethod | undefined =
       typeof entry === "string"
-        ? (did.verificationMethod ?? []).find((m) => abs(m.id) === abs(entry))
+        ? (did.verificationMethod ?? []).find((m) => abs(m.id) === entry)
         : entry;
+    if (vm?.publicKeyJwk?.kty === "AKP")
+      throw new Error(`${vm.id} is an ML-DSA key without publicKeyMultibase`);
     return multikeyBytes(vm?.publicKeyMultibase);
   });
   return [...SUITES]

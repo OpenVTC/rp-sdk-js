@@ -233,6 +233,49 @@ for (const suite of SUITES) {
       expect(await read(ed)).toBe("ok");
     });
 
+    it("reads each listed key once, up to 32 keys", async () => {
+      const listed = (assertionMethod: string[]) => ({
+        ...didDocument,
+        cryptoPosture: "pq",
+        assertionMethod,
+      });
+      const start = performance.now();
+      const repeated = [ED, ...Array<string>(100_000).fill(PQ)];
+      expect(await read([ed, pq], listed(repeated))).toBe("ok");
+      expect(performance.now() - start).toBeLessThan(2000);
+      const others = (n: number) =>
+        Array.from({ length: n }, (_, i) => `${ED}-${i}`);
+      expect(await read([ed, pq], listed([ED, PQ, ...others(30)]))).toBe("ok");
+      expect(await read([ed, pq], listed([ED, PQ, ...others(31)]))).toBe(
+        "resolver_failed",
+      );
+    });
+
+    it("refuses a signer that declares pq and lists an ML-DSA key as JWK", async () => {
+      const { publicKeyMultibase: _, ...rest } = method(PQ, "");
+      const document = {
+        ...didDocument,
+        verificationMethod: [
+          edMethod,
+          { ...rest, publicKeyJwk: { kty: "AKP" } },
+        ],
+        cryptoPosture: "pq",
+      };
+      expect(await read(ed, document)).toBe("resolver_failed");
+    });
+
+    it("refuses an Ed25519 key of more than 60 characters", async () => {
+      const long = edMethod.publicKeyMultibase + "1".repeat(13);
+      const document = {
+        ...didDocument,
+        verificationMethod: [
+          method(ED, long),
+          didDocument.verificationMethod[1]!,
+        ],
+      };
+      expect(await read(ed, document)).toBe("resolver_failed");
+    });
+
     it("is not verified where only an Ed25519 key is known", async () => {
       let resolved = 0;
       const resolver = {
