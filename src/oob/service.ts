@@ -236,9 +236,10 @@ export interface OobSignInServiceOptions {
   /** Is this DID an active member? Called before any DID resolution. */
   isActiveMember(did: string): Promise<boolean>;
   /**
-   * For a service without cookie sessions: the `ext` of the redeem response,
-   * keyed by reverse-DNS namespace (e.g. `com.affinidi.did-hosting`), which
-   * reaches the starter only. Never put tokens anywhere else.
+   * The `ext` of the redeem response, keyed by reverse-DNS namespace (e.g.
+   * `com.example.service`), which reaches the starter only. Never put tokens
+   * in it: over HTTPS the session travels as cookies only (`redeem/0.7`
+   * service item 5).
    */
   redeemExt?(
     session: Omit<OobSession, "ext">,

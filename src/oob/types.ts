@@ -175,9 +175,9 @@ export interface RedeemResponse {
   sessionEndsAt: string;
   amr: string[];
   /**
-   * Service extensions under reverse-DNS namespaces. A bearer-token service
-   * (such as DID hosting, `com.affinidi.did-hosting`) returns its tokens to
-   * the starter here (C9).
+   * Service extensions for the starter, under reverse-DNS namespaces (C9).
+   * Never tokens: over HTTPS the session travels as cookies only
+   * (`redeem/0.7` service item 5).
    */
   ext?: Record<string, unknown>;
 }
