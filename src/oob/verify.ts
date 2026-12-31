@@ -13,6 +13,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { base58, base64urlnopad, hex } from "@scure/base";
 
+import { decodeBase58 } from "../base58.js";
 import { JcsLimitExceededError, jcsCanonicalize } from "../jcs.js";
 import { eddsaJcsHashInput } from "../proof.js";
 import { constantTimeEqual } from "../verify-id-token.js";
@@ -198,7 +199,7 @@ function checkSignature(
   }
   let sig: Uint8Array = new Uint8Array();
   try {
-    sig = base58.decode(doc.proof!.proofValue.slice(1));
+    sig = decodeBase58(doc.proof!.proofValue.slice(1), 64);
   } catch {
     fail("proof_invalid", "bad base58btc proofValue");
   }
@@ -436,7 +437,7 @@ export function computeContextDigest(signedStep2Response: unknown): string {
 function decodeDigest(s: string): Uint8Array | null {
   try {
     let bytes: Uint8Array;
-    if (s.startsWith("z")) bytes = base58.decode(s.slice(1));
+    if (s.startsWith("z")) bytes = decodeBase58(s.slice(1), 34);
     else if (s.startsWith("u")) bytes = base64urlnopad.decode(s.slice(1));
     else return null;
     if (bytes.length === 34 && bytes[0] === 0x12 && bytes[1] === 0x20)

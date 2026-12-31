@@ -21,6 +21,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { base58 } from "@scure/base";
 
 import type { DidResolver } from "./did-resolver.js";
+import { decodeBase58 } from "./base58.js";
 import { JcsLimitExceededError } from "./jcs.js";
 import { didKeyVerificationMethod } from "./oob/did-key.js";
 import { eddsaJcsHashInput } from "./proof.js";
@@ -372,7 +373,7 @@ export async function verifyDataIntegrityProof(
 
   let sig: Uint8Array;
   try {
-    sig = base58.decode(proof.proofValue.slice(1));
+    sig = decodeBase58(proof.proofValue.slice(1), 64);
   } catch (e) {
     throw new ConfirmVerificationError(
       "proof_invalid",
