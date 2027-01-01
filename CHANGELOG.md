@@ -73,6 +73,11 @@
   `confirm` families are never delegated, whatever proof purpose they carry
   (`grant/0.5` consumer item 6).
 
+### Fixed
+
+- **Packing builds first.** `npm pack` and `npm publish` remove `dist` and build
+  it from the source, so a package can't ship the output of an earlier build.
+
 ## 0.4.0 — 2026-12-14
 
 ### Added
