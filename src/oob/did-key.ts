@@ -5,6 +5,8 @@
 
 import { base58 } from "@scure/base";
 
+import { decodeBase58 } from "../base58.js";
+
 const ED25519_PREFIX = [0xed, 0x01];
 
 /** `did:key:z6Mk…` for a raw 32-byte Ed25519 public key. */
@@ -35,7 +37,7 @@ export function ed25519KeyFromDidKey(did: unknown): Uint8Array | null {
   if (id.includes("#") || id.length > 64) return null;
   let decoded: Uint8Array;
   try {
-    decoded = base58.decode(id.slice(1));
+    decoded = decodeBase58(id.slice(1), 34);
   } catch {
     return null;
   }

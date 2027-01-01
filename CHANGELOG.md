@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Proof sets
+
+- **A document may carry a list of proofs** (Trust Tasks SPEC §4.7.4), in
+  `verifyConfirmResponse`, `verifyDataIntegrityProof` and every `verifyOob*`
+  function. Every proof must verify, be of a suite the SDK knows, and be by
+  the one expected signer; one that is not refuses the document.
+- **ML-DSA proofs are verified** (`mldsa44-jcs-2024`, `mldsa65-jcs-2024`,
+  `mldsa87-jcs-2024`) beside the Ed25519 proof, which stays required. They
+  need a `DidDocumentResolver`; with a `DidResolver`, which answers one
+  Ed25519 key, such a proof is `unsupported_suite`. New dependency:
+  `@noble/post-quantum`, pinned to 0.7.1.
+- **The signer is compared before its DID is resolved** in
+  `verifyConfirmResponse`. A response by another subject is now
+  `subject_mismatch` whether or not its proof verifies.
+- **A proof made more than a minute in the future, or at or past its `expires`, is
+  refused** (`proof_invalid`). A test with a fixed `now` must sign with a
+  `created` no later than that.
+- **`verifyConfirmResponse` and `verifyDataIntegrityProof` take a
+  `DidDocumentResolver` too.** With it the key must be listed for the proof's
+  purpose, and a signer that declares the `pq` posture must send a proof for
+  each ML-DSA suite it lists a key for. `DidResolver` keeps working.
+
 ### Breaking
 
 - **`auth/oob` moves to the task versions VTI Appendix J requires

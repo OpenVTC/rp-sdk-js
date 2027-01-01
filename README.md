@@ -349,11 +349,22 @@ class MultiMethodResolver implements DidResolver {
 }
 ```
 
+`verifyConfirmResponse` and `verifyDataIntegrityProof` also take a
+`DidDocumentResolver` (`resolveDidDocument(did)`), and it is the better
+choice: a `DidResolver` answers one key, so the SDK cannot check that the key
+is listed for the proof's purpose, nor hold a signer that declares the `pq`
+posture to its ML-DSA proof. A proof by an ML-DSA key (`mldsa44-jcs-2024`,
+`mldsa65-jcs-2024` or `mldsa87-jcs-2024`) needs a `DidDocumentResolver`:
+with a `DidResolver` it is refused as `unsupported_suite`. A resolver must
+return the DID document whole: without its `cryptoPosture` member, the `pq`
+rule does not apply.
+
 #### Resolving untrusted DIDs safely (VTI-LNK-061)
 
 The DIDs these resolvers are handed come from unauthenticated input. The
 issuer of an incoming `identify` or `grant`, the holder of an `id_token`, the
-responder of a `confirm/response`: each is read from the document **before**
+signer of a document you give to `verifyDataIntegrityProof`: each is read
+from the document **before**
 its proof is checked, because the proof can only be checked with the key the
 resolution returns. So a `did:web` or `did:webvh` host, and any endpoint your
 resolver derives from a DID document, is chosen by whoever sent the message.
@@ -361,10 +372,11 @@ A resolver that fetches it naively lets any caller make your server connect
 to `127.0.0.1`, your cloud metadata service or a host on your private network.
 
 `OobSignInService` checks the `identify` issuer against `isActiveMember`
-before resolving it, which narrows this to member DIDs, but the grant, the
-SIOPv2 and confirm verifiers, and any resolver you call yourself, have no such
-gate. Every resolver you plug in that makes network requests **MUST** apply
-VTI-LNK-061 at connection time:
+before resolving it, which narrows this to member DIDs, and
+`verifyConfirmResponse` resolves only the `subject` you asked. The grant, the
+SIOPv2 verifier, and any resolver you call yourself, have no such gate. Every
+resolver you plug in that makes network requests **MUST** apply VTI-LNK-061 at
+connection time:
 
 - **Check every address after DNS resolution**, and connect only to a
   globally reachable unicast address. Refuse anything the IANA IPv4 or IPv6

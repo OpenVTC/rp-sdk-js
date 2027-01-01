@@ -17,6 +17,24 @@ import { base58 } from "@scure/base";
 import { jcsCanonicalize } from "./jcs.js";
 
 /**
+ * What a `*-jcs-*` cryptosuite signs: `digest(JCS(proofConfig)) ||
+ * digest(JCS(document − proof))`, with the hash function of the suite.
+ *
+ * Throws {@link JcsLimitExceededError} for a document past the JCS bounds.
+ */
+export function jcsHashInput(
+  document: Record<string, unknown>,
+  proof: Record<string, unknown>,
+  digest: (data: Uint8Array) => Uint8Array,
+): Uint8Array {
+  const { proofValue: _value, ...proofConfig } = proof;
+  const { proof: _proof, ...body } = document;
+  const hash = (value: unknown) =>
+    digest(new TextEncoder().encode(jcsCanonicalize(value)));
+  return new Uint8Array([...hash(proofConfig), ...hash(body)]);
+}
+
+/**
  * The 64-byte Ed25519 signing input for a document and its proof config.
  * `proof` is removed from the document, and `proofValue` from the config, so a
  * caller may pass either signed or unsigned objects.
@@ -27,15 +45,7 @@ export function eddsaJcsHashInput(
   document: Record<string, unknown>,
   proof: Record<string, unknown>,
 ): Uint8Array {
-  const proofConfig: Record<string, unknown> = { ...proof };
-  delete proofConfig.proofValue;
-  const docCopy: Record<string, unknown> = { ...document };
-  delete docCopy.proof;
-
-  const out = new Uint8Array(64);
-  out.set(sha256(new TextEncoder().encode(jcsCanonicalize(proofConfig))), 0);
-  out.set(sha256(new TextEncoder().encode(jcsCanonicalize(docCopy))), 32);
-  return out;
+  return jcsHashInput(document, proof, sha256);
 }
 
 /** What {@link attachEddsaJcsProof} needs from a key. */

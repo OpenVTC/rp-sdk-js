@@ -79,7 +79,11 @@ async function makeSignedResponse(
       delete (document as Record<string, unknown>)[key];
     }
   }
-  await signConfirmRequest(document, signer);
+  // Signed when it was issued: a proof from after the test's clock is refused.
+  await signConfirmRequest(document, {
+    ...signer,
+    created: "2026-08-30T10:00:00Z",
+  });
   return { document, did };
 }
 

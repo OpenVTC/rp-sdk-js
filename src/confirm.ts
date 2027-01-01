@@ -17,13 +17,17 @@
  * module operates on the already-decrypted document.
  */
 
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { base58 } from "@scure/base";
 
 import type { DidResolver } from "./did-resolver.js";
-import { JcsLimitExceededError } from "./jcs.js";
-import { didKeyVerificationMethod } from "./oob/did-key.js";
+import type { DidDocumentResolver } from "./oob/did-document.js";
 import { eddsaJcsHashInput } from "./proof.js";
+import {
+  ProofSetError,
+  checkSignature,
+  readProofs,
+  verifyProofs,
+} from "./proof-set.js";
 import { constantTimeEqual } from "./verify-id-token.js";
 
 export const CONFIRM_REQUEST_TYPE =
@@ -109,9 +113,12 @@ export interface VerifyConfirmResponseParams {
   /** The challenge the RP bound server-side to this pending confirm. Must be
    *  echoed bit-for-bit. */
   challenge: string;
-  /** Resolves a DID to its Ed25519 verification-method key. For `did:key`,
-   *  {@link KeyResolver} works out of the box. */
-  resolver: DidResolver;
+  /** Resolves the subject's DID. Pass a {@link DidDocumentResolver}: with the
+   *  DID document, each proof's key must be listed for the proof's purpose,
+   *  and a signer that declares the `pq` posture is held to its ML-DSA keys. A
+   *  {@link DidResolver} answers one Ed25519 key, so neither can be checked.
+   *  For `did:key`, {@link KeyResolver} works out of the box. */
+  resolver: DidResolver | DidDocumentResolver;
   /** The RP's own DID, cross-checked against the document `recipient`. When
    *  set, the document MUST carry a `recipient` equal to it — a response with
    *  no recipient is not bound to this RP. Recommended: always pass it. */
@@ -189,24 +196,13 @@ export async function verifyConfirmResponse(
     );
   }
 
-  // The proof IS the consent record — verify it before trusting any field.
-  const signer = await verifyDataIntegrityProof(
-    doc,
-    params.resolver,
-    "assertionMethod",
-  );
-
   // subject === issuer === proof signer (SPEC confirm/response §Conformance).
+  // Compared before anything is resolved, so nobody but the requested subject
+  // can make the RP look up a DID.
   if (doc.issuer !== undefined && doc.issuer !== payload.subject) {
     throw new ConfirmVerificationError(
       "subject_mismatch",
       `issuer ${doc.issuer} != subject ${payload.subject}`,
-    );
-  }
-  if (signer !== payload.subject) {
-    throw new ConfirmVerificationError(
-      "subject_mismatch",
-      `proof signer ${signer} != subject ${payload.subject}`,
     );
   }
   if (payload.subject !== params.subject) {
@@ -215,6 +211,15 @@ export async function verifyConfirmResponse(
       `subject ${payload.subject} != requested ${params.subject}`,
     );
   }
+
+  // The proof IS the consent record — verify it before trusting any other field.
+  const now = params.now ?? new Date();
+  const signer = await verifyDataIntegrityProof(
+    doc,
+    params.resolver,
+    "assertionMethod",
+    { signer: params.subject, now },
+  );
 
   // Same constant-time compare the SIOPv2 nonce check uses — the challenge is
   // the secret the RP bound to this pending confirm, so it is compared the way
@@ -240,7 +245,6 @@ export async function verifyConfirmResponse(
   // expiresAt / issuedAt. Signed fields, so they are only checked after the
   // proof verified; single-use and the authoritative freshness window still
   // belong to the caller's server-side challenge binding.
-  const now = params.now ?? new Date();
   if (doc.expiresAt !== undefined) {
     const expiresAt = Date.parse(doc.expiresAt);
     if (!Number.isFinite(expiresAt)) {
@@ -284,114 +288,56 @@ export async function verifyConfirmResponse(
 }
 
 /**
- * Verify the `eddsa-jcs-2022` Data Integrity proof on a Trust-Task document.
- * Returns the proven signer DID (the controller of the proof's
- * `verificationMethod`). Does NOT check framework bindings — the caller does.
+ * Verify the Data Integrity proof, or every proof of the proof set, on a
+ * Trust-Task document. Returns the proven signer DID, the one controller of
+ * the proofs' `verificationMethod`s. Does NOT check framework bindings — the
+ * caller does.
  *
- * The signing input matches the wallet + VTA: `SHA-256(JCS(proofConfig)) ||
- * SHA-256(JCS(document − proof))`, where `proofConfig` is the proof object
- * without `proofValue`.
+ * One proof that does not verify, or is of a suite this SDK does not know,
+ * refuses the document. With `expected.signer`, a proof by anyone else is
+ * refused before a DID is resolved (`subject_mismatch`).
+ *
+ * The signing input matches the wallet + VTA: `H(JCS(proofConfig)) ||
+ * H(JCS(document − proof))`, where `proofConfig` is the proof object without
+ * `proofValue`.
  *
  * @throws {ConfirmVerificationError}
  */
 export async function verifyDataIntegrityProof(
-  document: TrustTaskDocument,
-  resolver: DidResolver,
+  document: Omit<TrustTaskDocument, "proof"> & { proof?: unknown },
+  resolver: DidResolver | DidDocumentResolver,
   expectedProofPurpose?: string,
+  expected: { signer?: string; now?: Date } = {},
 ): Promise<string> {
-  const proof = document.proof;
-  if (!proof || typeof proof !== "object") {
-    throw new ConfirmVerificationError("no_proof", "document has no proof");
-  }
-  if (
-    proof.type !== "DataIntegrityProof" ||
-    proof.cryptosuite !== "eddsa-jcs-2022"
-  ) {
-    throw new ConfirmVerificationError(
-      "unsupported_suite",
-      `${proof.type}/${proof.cryptosuite}`,
-    );
-  }
-  if (expectedProofPurpose && proof.proofPurpose !== expectedProofPurpose) {
-    throw new ConfirmVerificationError(
-      "wrong_proof_purpose",
-      `${proof.proofPurpose} != ${expectedProofPurpose}`,
-    );
-  }
-  const vm = proof.verificationMethod;
-  if (typeof vm !== "string" || !vm.includes("#")) {
-    throw new ConfirmVerificationError(
-      "proof_invalid",
-      "missing/invalid verificationMethod",
-    );
-  }
-  if (
-    typeof proof.proofValue !== "string" ||
-    !proof.proofValue.startsWith("z")
-  ) {
-    throw new ConfirmVerificationError(
-      "proof_invalid",
-      "proofValue must be multibase base58btc ('z')",
-    );
-  }
-  const controller = vm.slice(0, vm.indexOf("#"));
-  // A did:key has one verification method, `did:key:z…#z…`; a proof naming
-  // any other fragment names no key of it.
-  if (
-    controller.startsWith("did:key:") &&
-    vm !== didKeyVerificationMethod(controller)
-  ) {
-    throw new ConfirmVerificationError(
-      "proof_invalid",
-      `verificationMethod ${vm} is not the did:key's key`,
-    );
-  }
-
-  let publicKey: Uint8Array;
   try {
-    publicKey = await resolver.resolveAuthenticationKey(controller);
-  } catch (e) {
-    throw new ConfirmVerificationError(
-      "resolver_failed",
-      `could not resolve ${controller}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-
-  let toVerify: Uint8Array;
-  try {
-    toVerify = eddsaJcsHashInput(
-      document as unknown as Record<string, unknown>,
-      proof as unknown as Record<string, unknown>,
-    );
-  } catch (e) {
-    if (e instanceof JcsLimitExceededError) {
-      throw new ConfirmVerificationError("document_too_complex", e.message);
+    const read = readProofs(document, {
+      ...(expectedProofPurpose ? { purposes: [expectedProofPurpose] } : {}),
+      ...(expected.signer !== undefined ? { signer: expected.signer } : {}),
+      now: (expected.now ?? new Date()).getTime(),
+      ed25519Only: !("resolveDidDocument" in resolver),
+    });
+    if ("resolveDidDocument" in resolver) {
+      await verifyProofs(document, read, resolver);
+      return read.signer;
     }
-    throw e;
-  }
-
-  let sig: Uint8Array;
-  try {
-    sig = base58.decode(proof.proofValue.slice(1));
+    let publicKey: Uint8Array;
+    try {
+      publicKey = await resolver.resolveAuthenticationKey(read.signer);
+    } catch (e) {
+      throw new ProofSetError(
+        "resolver_failed",
+        `could not resolve ${read.signer}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    for (const proof of read.proofs) checkSignature(document, proof, publicKey);
+    return read.signer;
   } catch (e) {
+    if (!(e instanceof ProofSetError)) throw e;
     throw new ConfirmVerificationError(
-      "proof_invalid",
-      `bad base58btc proofValue: ${e instanceof Error ? e.message : String(e)}`,
+      e.reason === "issuer_mismatch" ? "subject_mismatch" : e.reason,
+      e.message,
     );
   }
-  if (sig.length !== 64) {
-    throw new ConfirmVerificationError(
-      "proof_invalid",
-      `signature must be 64 bytes, got ${sig.length}`,
-    );
-  }
-  if (!ed25519.verify(sig, toVerify, publicKey)) {
-    throw new ConfirmVerificationError(
-      "proof_invalid",
-      "Ed25519 signature verification failed",
-    );
-  }
-  return controller;
 }
 
 export interface BuildConfirmRequestParams {
