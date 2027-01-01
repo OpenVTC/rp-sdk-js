@@ -3,25 +3,30 @@
  * itself the sign-in service.
  *
  * Each function checks one document: type, framework bindings (`recipient`,
- * `id`, freshness), the `eddsa-jcs-2022` proof against the right key and
+ * `id`, freshness), its proof or every proof of its proof set against the right key and
  * verification relationship, and the cross-document bindings of base design
  * section 7 and contract C5. What they cannot see (request state, the ACL,
  * replay of `id`) is the caller's, or {@link OobSignInService}'s.
  */
 
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { base58, base64urlnopad, hex } from "@scure/base";
 
-import { JcsLimitExceededError, jcsCanonicalize } from "../jcs.js";
-import { eddsaJcsHashInput } from "../proof.js";
-import { constantTimeEqual } from "../verify-id-token.js";
-import { didKeyVerificationMethod, ed25519KeyFromDidKey } from "./did-key.js";
-import { sameReference } from "./did-scid.js";
+import { decodeBase58 } from "../base58.js";
+import { jcsCanonicalize } from "../jcs.js";
 import {
-  resolveRelationshipKey,
-  type DidDocumentResolver,
-  type VerificationRelationship,
+  ProofSetError,
+  checkSignature,
+  readProofs,
+  verifyProofs,
+  type ReadProof,
+} from "../proof-set.js";
+import { constantTimeEqual } from "../verify-id-token.js";
+import { ed25519KeyFromDidKey } from "./did-key.js";
+import { sameReference } from "./did-scid.js";
+import type {
+  DidDocumentResolver,
+  VerificationRelationship,
 } from "./did-document.js";
 import {
   OOB_TYPES,
@@ -142,72 +147,27 @@ function checkEnvelope<P>(
   return doc;
 }
 
-/** Check the proof's shape and return its verification method. */
-function checkProofShape(
+/** The document's proofs, each by its issuer, after the checks that need no key. */
+function proofsOf(
   doc: OobDocument<unknown>,
-  purposes: string[],
-): string {
-  const proof = doc.proof;
-  if (!proof || typeof proof !== "object")
-    fail("no_proof", "document has no proof");
-  const p = proof!;
-  if (p.type !== "DataIntegrityProof" || p.cryptosuite !== "eddsa-jcs-2022") {
-    fail("unsupported_suite", `${p.type}/${p.cryptosuite}`);
-  }
-  if (!purposes.includes(p.proofPurpose)) {
-    fail(
-      "wrong_proof_purpose",
-      `${p.proofPurpose} is not ${purposes.join(" or ")}`,
-    );
-  }
-  if (
-    typeof p.verificationMethod !== "string" ||
-    !p.verificationMethod.includes("#")
-  ) {
-    fail("proof_invalid", "missing or invalid verificationMethod");
-  }
-  if (typeof p.proofValue !== "string" || !p.proofValue.startsWith("z")) {
-    fail("proof_invalid", "proofValue must be multibase base58btc");
-  }
-  const controller = p.verificationMethod.slice(
-    0,
-    p.verificationMethod.indexOf("#"),
-  );
-  if (controller !== doc.issuer) {
-    fail(
-      "issuer_mismatch",
-      `proof signer ${controller} != issuer ${doc.issuer}`,
-    );
-  }
-  return p.verificationMethod;
+  purpose: VerificationRelationship,
+  common: OobVerifyCommon,
+  ed25519Only = false,
+): { signer: string; proofs: ReadProof[] } {
+  return readProofs(doc, {
+    purposes: [purpose],
+    signer: doc.issuer,
+    now: (common.now ?? new Date()).getTime(),
+    ...(common.clockSkewSecs !== undefined
+      ? { clockSkewSecs: common.clockSkewSecs }
+      : {}),
+    ed25519Only,
+  });
 }
 
-function checkSignature(
-  doc: OobDocument<unknown>,
-  publicKey: Uint8Array,
-): void {
-  let input: Uint8Array;
-  try {
-    input = eddsaJcsHashInput(
-      doc as unknown as Record<string, unknown>,
-      doc.proof as unknown as Record<string, unknown>,
-    );
-  } catch (e) {
-    if (e instanceof JcsLimitExceededError)
-      fail("document_too_complex", e.message);
-    throw e;
-  }
-  let sig: Uint8Array = new Uint8Array();
-  try {
-    sig = base58.decode(doc.proof!.proofValue.slice(1));
-  } catch {
-    fail("proof_invalid", "bad base58btc proofValue");
-  }
-  if (sig.length !== 64)
-    fail("proof_invalid", `signature is ${sig.length} bytes`);
-  if (!ed25519.verify(sig, input!, publicKey)) {
-    fail("proof_invalid", "Ed25519 signature verification failed");
-  }
+function asOobError(e: unknown): never {
+  if (e instanceof ProofSetError) return fail(e.reason, e.message);
+  throw e;
 }
 
 /**
@@ -225,11 +185,12 @@ export function verifyDidKeyDocument<P>(
   if (!key) fail("key_unsupported", "issuer must be an Ed25519 did:key");
   // CONVENTIONS.md section 5 rule 4: starter and lock keys sign with
   // `authentication`.
-  const vm = checkProofShape(doc, ["authentication"]);
-  if (vm !== didKeyVerificationMethod(doc.issuer)) {
-    fail("proof_invalid", `verificationMethod ${vm} is not the did:key's key`);
+  try {
+    for (const proof of proofsOf(doc, "authentication", common, true).proofs)
+      checkSignature(doc, proof, key!);
+  } catch (e) {
+    asOobError(e);
   }
-  checkSignature(doc, key!);
   return { id: doc.id, issuer: doc.issuer, payload: doc.payload };
 }
 
@@ -241,14 +202,11 @@ async function verifyDidDocument<P>(
   common: OobVerifyCommon,
 ): Promise<VerifiedOobDocument<P>> {
   const doc = checkEnvelope<P>(raw, type, common);
-  const vm = checkProofShape(doc, [relationship]);
-  let key: Uint8Array = new Uint8Array();
   try {
-    key = await resolveRelationshipKey(resolver, doc.issuer, vm, relationship);
+    await verifyProofs(doc, proofsOf(doc, relationship, common), resolver);
   } catch (e) {
-    fail("resolver_failed", e instanceof Error ? e.message : String(e));
+    asOobError(e);
   }
-  checkSignature(doc, key);
   return { id: doc.id, issuer: doc.issuer, payload: doc.payload };
 }
 
@@ -414,7 +372,7 @@ export async function verifyOobGrant(
     );
   }
   // VTI-KEY-235: a key acting for the approver never signs its decision. The
-  // proof's method must be the issuer's own (checkProofShape), and the issuer
+  // proof's method must be the issuer's own (`proofsOf`), and the issuer
   // may not be one of the exchange's throwaway keys.
   if (
     params.identifiedDid === params.sessionKey ||
@@ -575,7 +533,7 @@ export function computeContextDigest(signedStep2Response: unknown): string {
 function decodeDigest(s: string): Uint8Array | null {
   try {
     let bytes: Uint8Array;
-    if (s.startsWith("z")) bytes = base58.decode(s.slice(1));
+    if (s.startsWith("z")) bytes = decodeBase58(s.slice(1), 34);
     else if (s.startsWith("u")) bytes = base64urlnopad.decode(s.slice(1));
     else return null;
     if (bytes.length === 34 && bytes[0] === 0x12 && bytes[1] === 0x20)
