@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 — 2027-01-01
+
+### Changed
+
+- **Values in base58 have a maximum length.** Every place that reads one now
+  says how many bytes it can have, and refuses a longer one. Nothing else
+  changes: a website on 0.4.0 can update without changing its wallet or starter.
+
 ## 0.4.0 — 2026-12-14
 
 ### Added
