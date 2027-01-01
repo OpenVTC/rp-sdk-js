@@ -5,10 +5,8 @@ import { base58, base64urlnopad } from "@scure/base";
 import { describe, expect, it } from "vitest";
 
 import {
-  CONFIRM_RESPONSE_TYPE,
   eddsaJcsHashInput,
   OOB_TYPES,
-  verifyConfirmResponse,
   verifyOobClaim,
   verifyOobIdentify,
   type DidDocument,
@@ -50,30 +48,8 @@ function prove(doc: Doc, key: number, purpose: string, over: Doc = {}): Doc {
 
 const approverKey = didKey().did;
 
-/** The two verifiers that read a DID document, with the purpose each asks for. */
+/** The verifier that reads a DID document, with the purpose it asks for. */
 const READERS = [
-  {
-    name: "verifyConfirmResponse",
-    purpose: "assertionMethod",
-    other: "authentication",
-    body: {
-      id: "urn:uuid:1",
-      type: CONFIRM_RESPONSE_TYPE,
-      issuer: ALICE,
-      recipient: SERVICE_DID,
-      issuedAt: CREATED,
-      payload: { subject: ALICE, challenge: "c", decision: "approved" },
-    },
-    signerReason: "subject_mismatch",
-    read: (document: unknown, resolver: MapResolver) =>
-      verifyConfirmResponse({
-        document,
-        subject: ALICE,
-        challenge: "c",
-        resolver,
-        now: NOW,
-      }),
-  },
   {
     name: "verifyOobIdentify",
     purpose: "authentication",

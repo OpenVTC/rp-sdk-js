@@ -9,9 +9,7 @@ import { base58, base64urlnopad, hex } from "@scure/base";
 import { describe, expect, it } from "vitest";
 
 import {
-  CONFIRM_RESPONSE_TYPE,
   OOB_TYPES,
-  verifyConfirmResponse,
   verifyOobClaim,
   verifyOobIdentify,
   type DidDocument,
@@ -69,13 +67,16 @@ const SUITES = [
   },
 ];
 
-const response: Doc = {
+const requestId = "AAAAAAAAAAAAAAAAAAAAAA";
+const approverKey = didKey().did;
+
+const identify: Doc = {
   id: "urn:uuid:1",
-  type: CONFIRM_RESPONSE_TYPE,
+  type: OOB_TYPES.identify,
   issuer: ALICE,
   recipient: SERVICE_DID,
   issuedAt: CREATED,
-  payload: { subject: ALICE, challenge: "c", decision: "approved" },
+  payload: { requestId, approverKey, enteredNumber: "42" },
 };
 
 function edProof(body: Doc, proofPurpose: Purpose, over: Doc = {}): Doc {
@@ -123,19 +124,22 @@ for (const suite of SUITES) {
       authentication: [ED, PQ],
       assertionMethod: [ED, PQ],
     };
-    const ed = edProof(response, "assertionMethod");
-    const pq = pqProof(response, "assertionMethod");
-    const read = (proof: unknown, document = didDocument, body = response) => {
+    const ed = edProof(identify, "authentication");
+    const pq = pqProof(identify, "authentication");
+    const read = (proof: unknown, document = didDocument, body = identify) => {
       const resolver = new MapResolver();
       resolver.docs.set(ALICE, document as unknown as DidDocument);
       return outcome(
-        verifyConfirmResponse({
-          document: { ...body, proof },
-          subject: ALICE,
-          challenge: "c",
-          resolver,
-          now: NOW,
-        }),
+        verifyOobIdentify(
+          { ...body, proof },
+          {
+            serviceDid: SERVICE_DID,
+            now: NOW,
+            resolver,
+            requestId,
+            approverKey,
+          },
+        ),
       );
     };
 
@@ -152,31 +156,6 @@ for (const suite of SUITES) {
       expect(await read([ed, pq], z)).toBe("ok");
     });
 
-    it("accepts both proofs for authentication", async () => {
-      const requestId = "AAAAAAAAAAAAAAAAAAAAAA";
-      const approverKey = didKey().did;
-      const body = {
-        id: "urn:uuid:2",
-        type: OOB_TYPES.identify,
-        issuer: ALICE,
-        recipient: SERVICE_DID,
-        issuedAt: CREATED,
-        payload: { requestId, approverKey, enteredNumber: "42" },
-      };
-      const proof = [
-        edProof(body, "authentication"),
-        pqProof(body, "authentication"),
-      ];
-      const resolver = new MapResolver();
-      resolver.docs.set(ALICE, didDocument as unknown as DidDocument);
-      const common = { serviceDid: SERVICE_DID, now: NOW };
-      const verified = verifyOobIdentify(
-        { ...body, proof },
-        { ...common, resolver, requestId, approverKey },
-      );
-      expect(await outcome(verified)).toBe("ok");
-    });
-
     it("refuses the document for one proof that does not verify", async () => {
       const created = "2026-12-31T09:00:00Z";
       expect(await read([ed, { ...pq, created }])).toBe("proof_invalid");
@@ -187,9 +166,9 @@ for (const suite of SUITES) {
       expect(await read([ed, { ...pq, proofValue: changed }])).toBe(
         "proof_invalid",
       );
-      const body = { ...response, id: "urn:uuid:other" };
+      const body = { ...identify, id: "urn:uuid:other" };
       expect(
-        await read([edProof(body, "assertionMethod"), pq], didDocument, body),
+        await read([edProof(body, "authentication"), pq], didDocument, body),
       ).toBe("proof_invalid");
     });
 
@@ -207,7 +186,7 @@ for (const suite of SUITES) {
     });
 
     it("needs a key of the suite's type, listed for the purpose", async () => {
-      const unlisted = { ...didDocument, assertionMethod: [ED] };
+      const unlisted = { ...didDocument, authentication: [ED] };
       expect(await read([ed, pq], unlisted)).toBe("resolver_failed");
       const wrongType = {
         ...didDocument,
@@ -220,7 +199,7 @@ for (const suite of SUITES) {
         verificationMethod: [edMethod, method(PQ, short)],
       };
       expect(await read([ed, pq], wrongLength)).toBe("resolver_failed");
-      const byEdKey = pqProof(response, "assertionMethod", {
+      const byEdKey = pqProof(identify, "authentication", {
         verificationMethod: ED,
       });
       expect(await read([ed, byEdKey])).toBe("resolver_failed");
@@ -239,7 +218,7 @@ for (const suite of SUITES) {
       const listed = (...more: string[]) => ({
         ...didDocument,
         cryptoPosture: "pq",
-        assertionMethod: [ED, PQ, ...more],
+        authentication: [ED, PQ, ...more],
       });
       for (const more of [others(63), Array<string>(63).fill(ED)]) {
         expect(await read([ed, pq], listed(...more.slice(1)))).toBe("ok");
@@ -259,7 +238,7 @@ for (const suite of SUITES) {
           ...didDocument,
           cryptoPosture: "pq",
           verificationMethod: [...didDocument.verificationMethod, ...more],
-          assertionMethod: [ED, PQ, ...more.map((m) => m.id)],
+          authentication: [ED, PQ, ...more.map((m) => m.id)],
         };
       };
       expect(await read([ed, pq], listed(7, 201))).toBe("ok");
@@ -292,26 +271,7 @@ for (const suite of SUITES) {
       expect(await read(ed, document)).toBe("resolver_failed");
     });
 
-    it("is not verified where only an Ed25519 key is known", async () => {
-      let resolved = 0;
-      const resolver = {
-        resolveAuthenticationKey: async () => {
-          resolved++;
-          return ed25519.getPublicKey(SEED);
-        },
-      };
-      const params = { subject: ALICE, challenge: "c", resolver, now: NOW };
-      const verify = (proof: unknown) =>
-        outcome(
-          verifyConfirmResponse({
-            ...params,
-            document: { ...response, proof },
-          }),
-        );
-      expect(await verify([ed, pq])).toBe("unsupported_suite");
-      expect(resolved).toBe(0);
-      expect(await verify([ed])).toBe("ok");
-
+    it("is not verified where only an Ed25519 key is known", () => {
       const key = didKey();
       const claim = {
         id: "urn:uuid:3",
@@ -319,7 +279,7 @@ for (const suite of SUITES) {
         issuer: key.did,
         recipient: SERVICE_DID,
         issuedAt: CREATED,
-        payload: { requestId: "AAAAAAAAAAAAAAAAAAAAAA" },
+        payload: { requestId },
       };
       const { verificationMethod } = key.signer;
       const proof = [pqProof(claim, "authentication", { verificationMethod })];

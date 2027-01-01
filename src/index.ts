@@ -65,27 +65,6 @@ export type {
 } from "./session.js";
 
 export {
-  verifyConfirmResponse,
-  verifyDataIntegrityProof,
-  buildConfirmRequest,
-  signConfirmRequest,
-  ConfirmVerificationError,
-  CONFIRM_REQUEST_TYPE,
-  CONFIRM_RESPONSE_TYPE,
-} from "./confirm.js";
-export type {
-  VerifyConfirmResponseParams,
-  VerifiedConfirmResponse,
-  ConfirmVerificationReason,
-  TrustTaskDocument,
-  DataIntegrityProof,
-  ConfirmRequestPayload,
-  ConfirmResponsePayload,
-  BuildConfirmRequestParams,
-  ConfirmSigner,
-} from "./confirm.js";
-
-export {
   jcsCanonicalize,
   JcsLimitExceededError,
   JCS_MAX_DEPTH,
