@@ -2,11 +2,12 @@
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -17,7 +18,16 @@ import { expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-it("packs a fresh build, and nothing an earlier build left behind", () => {
+/** Every file below `dir`, by its path there. */
+const filesIn = (dir: string): Record<string, string> =>
+  Object.fromEntries(
+    readdirSync(dir, { recursive: true, encoding: "utf8" })
+      .sort()
+      .filter((name) => statSync(join(dir, name)).isFile())
+      .map((name) => [name, readFileSync(join(dir, name), "utf8")]),
+  );
+
+it("packs exactly what the source builds to", () => {
   const work = mkdtempSync(join(tmpdir(), "rp-sdk-pack-"));
   try {
     const copy = join(work, "copy");
@@ -29,26 +39,28 @@ it("packs a fresh build, and nothing an earlier build left behind", () => {
     writeFileSync(join(copy, "dist", "index.js"), "// outdated\n");
     writeFileSync(join(copy, "dist", "removed.js"), "// outdated\n");
 
-    execFileSync("npm", ["pack", "--offline", "--pack-destination", work], {
-      cwd: copy,
-      stdio: "pipe",
-    });
-    const { version } = JSON.parse(
-      readFileSync(join(copy, "package.json"), "utf8"),
-    );
-    execFileSync("tar", [
+    const run = (command: string, args: string[]) =>
+      execFileSync(command, args, { cwd: copy, stdio: "pipe" });
+    run("npm", ["pack", "--offline", "--pack-destination", work]);
+    const manifest = readFileSync(join(root, "package.json"), "utf8");
+    const { version } = JSON.parse(manifest);
+    run("tar", [
       "-xzf",
       join(work, `openvtc-rp-sdk-${version}.tgz`),
       "-C",
       work,
     ]);
 
-    const packed = join(work, "package", "dist");
-    expect(readFileSync(join(packed, "index.js"), "utf8")).not.toContain(
-      "outdated",
-    );
-    expect(existsSync(join(packed, "browser.js"))).toBe(true);
-    expect(existsSync(join(packed, "removed.js"))).toBe(false);
+    // Beside `dist`, so that the source maps name the same paths.
+    const tsc = join("node_modules", "typescript", "bin", "tsc");
+    run(process.execPath, [tsc, "-p", "tsconfig.json", "--outDir", "built"]);
+
+    const packed = join(work, "package");
+    const built = filesIn(join(copy, "built"));
+    expect(Object.keys(built)).toContain("browser.js");
+    expect(filesIn(join(packed, "dist"))).toEqual(built);
+    expect(filesIn(join(packed, "src"))).toEqual(filesIn(join(root, "src")));
+    expect(readFileSync(join(packed, "package.json"), "utf8")).toBe(manifest);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
