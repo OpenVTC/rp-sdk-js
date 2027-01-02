@@ -24,6 +24,15 @@
   purpose, and a signer that declares the `pq` posture must send a proof for
   each ML-DSA suite it lists a key for. `DidResolver` keeps working.
 
+### Limits for DID documents
+
+- **A DID document that lists too many keys is refused**, with the limits of the
+  Rust library `affinidi-did-common` 0.6.12. Each of the five relationships may
+  list 64 keys, one listed twice counting twice, and 8 of them may be longer
+  than 200 characters, as post-quantum keys are. `verificationMethod` may have
+  320 methods, 40 of them with such a key. This holds for every document a proof
+  is checked against and for `resolveRelationshipKey`.
+
 ### Breaking
 
 - **`auth/oob` moves to the task versions VTI Appendix J requires
