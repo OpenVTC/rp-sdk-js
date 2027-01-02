@@ -8,8 +8,6 @@ SDK for Relying Parties (RPs) in the OpenVTC stack.
   browser holds. The browser side is in `@openvtc/rp-sdk/browser`; the
   server-side verification helpers and a reference state machine are in
   `@openvtc/rp-sdk`.
-- **Confirm** (`confirm/{request,response}/0.1`): ask a wallet to confirm
-  an action, and verify its signed answer.
 - **Legacy, deprecated:** SIOPv2 `id_token` verification
   (`verifyIdToken`) for the browser plugin's `window.vtaWallet.login`.
 
@@ -204,63 +202,6 @@ The tests validate every emitted document against copies of those schemas
 trust-tasks types`) until `dtgwg-trust-tasks-tf` publishes the `auth/oob/*`
 bindings.
 
-## Confirm (RP → wallet consent)
-
-Beyond login, the SDK verifies the wallet's answer to a
-[`confirm/{request,response}/0.1`](https://trusttasks.org/spec/confirm/response/0.1)
-consent exchange. You ask the wallet to confirm a specific action; it
-returns a `confirm/response` whose W3C Data Integrity `proof` **is** the
-cryptographic record of the user's decision.
-
-```ts
-import {
-  buildConfirmRequest,
-  signConfirmRequest,
-  verifyConfirmResponse,
-  KeyResolver,
-} from "@openvtc/rp-sdk";
-
-// 1. Build a request, bind the challenge server-side to (subject, action),
-//    and (per spec) sign it so `reason` is bound to your RP key.
-const request = buildConfirmRequest({
-  issuer: RP_DID,
-  subject: walletDid,
-  challenge, // ≥128-bit base64url nonce, persisted against this pending confirm
-  reason: "Confirm transfer of $1,000 to did:web:bob.example",
-  actionType: "payment.transfer",
-});
-await signConfirmRequest(request, rpSigner); // rpSigner: { verificationMethod, sign() }
-// …authcrypt + deliver `request` to the wallet over DIDComm…
-
-// 2. When the wallet's confirm/response arrives (already DIDComm-decrypted),
-//    verify the proof + framework bindings:
-const decision = await verifyConfirmResponse({
-  document: responseDoc,
-  subject: walletDid, // must equal issuer + proof signer
-  challenge,          // must be echoed bit-for-bit
-  audience: RP_DID,   // recommended: binds the response to your RP DID
-  maxAgeSecs: 300,    // optional: also bound how old issuedAt may be
-  resolver: new KeyResolver(),
-});
-// decision.decision ∈ {"approved","denied"}; retain the document for audit.
-```
-
-`verifyConfirmResponse` verifies the `eddsa-jcs-2022` proof and enforces
-`subject === issuer === signer` and the challenge echo (compared in
-constant time, like the SIOPv2 nonce). Pass `audience`:
-when you do, the document's `recipient` must be present and equal to it, so
-the response is cryptographically bound to your RP and cannot be re-presented
-to another one. A document whose `expiresAt` has passed is rejected with
-reason `expired`, and `maxAgeSecs` bounds how far its `issuedAt` may lie
-behind now (pass `now` to supply the clock yourself). It does **not** do
-the stateful checks the SDK can't
-see — locating the pending request by challenge, consuming it single-use,
-and persisting the decision — those stay your responsibility. Failures
-surface as `ConfirmVerificationError` with a typed `reason`.
-
-The DIDComm transport (authcrypt pack/unpack, mediator forwarding) is not
-included; this module operates on the decrypted Trust-Task document.
-
 ## Legacy: SIOPv2 `id_token` (deprecated)
 
 > **Deprecated.** `verifyIdToken` and `establishSession` still work and are
@@ -349,32 +290,28 @@ class MultiMethodResolver implements DidResolver {
 }
 ```
 
-`verifyConfirmResponse` and `verifyDataIntegrityProof` also take a
-`DidDocumentResolver` (`resolveDidDocument(did)`), and it is the better
-choice: a `DidResolver` answers one key, so the SDK cannot check that the key
-is listed for the proof's purpose, nor hold a signer that declares the `pq`
-posture to its ML-DSA proof. A proof by an ML-DSA key (`mldsa44-jcs-2024`,
-`mldsa65-jcs-2024` or `mldsa87-jcs-2024`) needs a `DidDocumentResolver`:
-with a `DidResolver` it is refused as `unsupported_suite`. A resolver must
-return the DID document whole: without its `cryptoPosture` member, the `pq`
-rule does not apply.
+`verifyOobIdentify` and `verifyOobGrant` take a `DidDocumentResolver`
+(`resolveDidDocument(did)`) instead. They need the whole DID document: to check
+that the key is listed for the proof's purpose, to verify a proof by an ML-DSA
+key (`mldsa44-jcs-2024`, `mldsa65-jcs-2024` or `mldsa87-jcs-2024`), and to hold
+a signer that declares the `pq` posture to its ML-DSA proof. Return the
+document whole: without its `cryptoPosture` member, the `pq` rule does not
+apply.
 
 #### Resolving untrusted DIDs safely (VTI-LNK-061)
 
 The DIDs these resolvers are handed come from unauthenticated input. The
-issuer of an incoming `identify` or `grant`, the holder of an `id_token`, the
-signer of a document you give to `verifyDataIntegrityProof`: each is read
-from the document **before**
-its proof is checked, because the proof can only be checked with the key the
-resolution returns. So a `did:web` or `did:webvh` host, and any endpoint your
-resolver derives from a DID document, is chosen by whoever sent the message.
-A resolver that fetches it naively lets any caller make your server connect
-to `127.0.0.1`, your cloud metadata service or a host on your private network.
+issuer of an incoming `identify` or `grant`, the holder of an `id_token`: each
+is read from the document **before** its proof is checked, because the proof
+can only be checked with the key the resolution returns. So a `did:web` or
+`did:webvh` host, and any endpoint your resolver derives from a DID document,
+is chosen by whoever sent the message. A resolver that fetches it naively lets
+any caller make your server connect to `127.0.0.1`, your cloud metadata
+service or a host on your private network.
 
 `OobSignInService` checks the `identify` issuer against `isActiveMember`
-before resolving it, which narrows this to member DIDs, and
-`verifyConfirmResponse` resolves only the `subject` you asked. The grant, the
-SIOPv2 verifier, and any resolver you call yourself, have no such gate. Every
+before resolving it, which narrows this to member DIDs, but the grant and
+SIOPv2 verifiers, and any resolver you call yourself, have no such gate. Every
 resolver you plug in that makes network requests **MUST** apply VTI-LNK-061 at
 connection time:
 
@@ -413,8 +350,6 @@ Planned for follow-up minor versions:
 - `requireStepUp()` middleware — gates routes behind `acr=aal2`.
 - `refreshProxy()` middleware — drop-in `/auth/refresh` proxy.
 - Express + Fastify + Hono framework adapters.
-- DIDComm-transport packing/unpacking helpers, so the confirm verifier
-  above can be driven straight from an authcrypted mediator message.
 
 ## License
 
