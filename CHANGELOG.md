@@ -23,6 +23,12 @@
   `DidDocumentResolver` too.** With it the key must be listed for the proof's
   purpose, and a signer that declares the `pq` posture must send a proof for
   each ML-DSA suite it lists a key for. `DidResolver` keeps working.
+- **Lengths and lists are limited.** A document may carry at most 8 proofs, and
+  a `proofValue` no more characters than its suite's signature can have. A
+  multikey may have at most 3,544 characters, those of an ML-DSA-87 key. For a
+  signer that declares the `pq` posture, at most 64 keys may be listed for the
+  proof's purpose, one listed twice counting twice, and at most 8 of them may be
+  longer than 200 characters. More than that is refused.
 
 ### Breaking
 
@@ -95,7 +101,31 @@
   `confirm` families are never delegated, whatever proof purpose they carry
   (`grant/0.5` consumer item 6).
 
+### Fixed
+
+- **Packing builds first.** `npm pack` and `npm publish` remove `dist` and build
+  it from the source, so a package can't ship the output of an earlier build.
+
+## 0.4.1 — 2027-01-01
+
+Released from the 0.4 line. The package of 0.4.0 on npm holds the code of
+0.3.1, so 0.4.1 is the first package with the changes listed under 0.4.0.
+
+### Changed
+
+- **Values in base58 have a maximum length.** Every place that reads one now
+  says how many bytes it can have, and refuses a longer one. A `did:key`, an
+  Ed25519 multikey and a hash may have at most 47 characters after the `z`, an
+  Ed25519 signature 88.
+
+**If you come from the package of 0.4.0,** read the entry for 0.4.0 too. One
+change can affect wallets: a `did:key` named with a fragment that is not its own
+key, such as `#key-1`, is refused. A website does not have to change its starter.
+
 ## 0.4.0 — 2026-12-14
+
+The package on npm with this number holds the code of 0.3.1. The changes below
+are in 0.4.1.
 
 ### Added
 
