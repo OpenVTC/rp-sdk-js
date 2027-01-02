@@ -13,6 +13,7 @@ import { base64urlnopad } from "@scure/base";
 
 import { decodeBase58 } from "../base58.js";
 import { didKeyVerificationMethod, ed25519KeyFromDidKey } from "./did-key.js";
+import { checkKeyLimits } from "./key-limits.js";
 
 export type VerificationRelationship = "authentication" | "assertionMethod";
 
@@ -101,7 +102,8 @@ export async function resolveRelationshipKey(
 
 /**
  * The verification method `verificationMethodId` of `did`, provided `doc` is
- * that DID's document and lists it under `relationship`.
+ * that DID's document, lists it under `relationship` and is within the limits
+ * for the number of keys ({@link checkKeyLimits}).
  *
  * @throws Error naming what was missing
  */
@@ -114,6 +116,7 @@ export function relationshipMethod(
   if (doc.id !== did) {
     throw new Error(`resolved document id ${doc.id} != ${did}`);
   }
+  checkKeyLimits(doc);
   const abs = (ref: string) => (ref.startsWith("#") ? did + ref : ref);
   const target = abs(verificationMethodId);
   if (!target.startsWith(did + "#")) {
